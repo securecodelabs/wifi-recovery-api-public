@@ -14,6 +14,34 @@ async fn accepted(response: reqwest::Response) -> Value {
 }
 
 #[tokio::test]
+#[ignore = "Requires WIFI_TEST_ENGINE; checks advertised incremental capability at admission"]
+async fn incremental_capability_is_checked_before_acceptance() {
+    let engine = std::env::var_os("WIFI_TEST_ENGINE").unwrap();
+    let help = std::process::Command::new(engine)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let supports_increment = String::from_utf8_lossy(&help.stdout).contains("--increment");
+    let server = Server::start().await;
+    let response = server
+        .submit_search(
+            serde_json::json!({"pattern":"wrongpass", "increment":true}),
+            None,
+            INPUT.to_vec(),
+        )
+        .await;
+    assert_eq!(
+        response.status(),
+        if supports_increment { 201 } else { 400 }
+    );
+    if !supports_increment {
+        assert!(response.text().await.unwrap().contains("updated WiFi GPU"));
+        assert_eq!(server.get("/v1/jobs").await["total"], 0);
+    }
+}
+
+#[tokio::test]
 #[ignore = "Requires WIFI_TEST_ENGINE; exercises the real engine executable"]
 async fn recovery_results_upload_identity_and_retries() {
     let mut server = Server::start().await;
@@ -161,6 +189,64 @@ async fn rejects_invalid_uploads_and_corrupt_checkpoints() {
     )
     .unwrap();
     assert_eq!(server.action(id, "resume").await.status(), 409);
+}
+
+#[tokio::test]
+#[ignore = "Requires WIFI_TEST_ENGINE; validates admission boundaries and HTTP errors"]
+async fn rejects_unsupported_runtime_before_acceptance() {
+    let server = Server::start().await;
+    let response = server.submit("password", 1, 86401, None).await;
+    assert_eq!(response.status(), 400);
+    let error: Value = response.json().await.unwrap();
+    assert_eq!(error["error"]["code"], 400);
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("86400")
+    );
+    assert_eq!(server.get("/v1/jobs").await["total"], 0);
+    assert_eq!(
+        std::fs::read_dir(server.data.path().join("staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let accepted = accepted(
+        server
+            .submit("synthetic-test-password", 0, 86400, None)
+            .await,
+    )
+    .await;
+    server
+        .wait(accepted["id"].as_str().unwrap(), &["recovered"])
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "Requires WIFI_TEST_ENGINE; validates the error envelope for unsupported methods"]
+async fn method_errors_use_the_json_contract() {
+    let server = Server::start().await;
+    let response = server
+        .http
+        .delete(format!("{}/healthz", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 405);
+    let error: Value = response.json().await.unwrap();
+    assert_eq!(error["error"]["code"], 405);
+    for id in ["not-a-uuid", "%FF"] {
+        let response = server
+            .http
+            .get(format!("{}/v1/jobs/{id}", server.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+        let error: Value = response.json().await.unwrap();
+        assert_eq!(error["error"]["code"], 400);
+    }
 }
 
 #[tokio::test]

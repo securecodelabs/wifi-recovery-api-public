@@ -6,13 +6,46 @@
 
 Submission contains exactly one multipart `metadata` JSON field and one `file` field. Metadata is at most 4096 bytes. Uploads take at most 60 seconds; four may be validated concurrently. Files are limited to 8 MiB by default, reducible with `--max-upload-mib` (1-8). Engine inspection has a 15-second deadline and bounded output. Accepted files contain 1-10,000 distinct records. Engine results/checkpoints are bounded to 32 MiB, consistent with these input limits. At most 64 jobs are stored by default (`--max-jobs`, 1-10,000), including completed jobs. Delete inactive jobs to free admission capacity.
 
-Search fields are `pattern`, `runtime_seconds` and `candidate_limit`; omitted limits become zero. Unknown fields are rejected. Patterns contain at most 256 UTF-8 bytes and produce 8-63 password bytes. Supported tokens: `?d`, `?l`, `?u`, `?h`, `?H`, `?s`, `?a`, `?b`, `??`. Literal control characters, unknown tokens and a candidate space exceeding u64 are rejected. The rightmost position changes fastest. Preview returns an exact candidate count and up to three escaped/hex samples.
+Search fields are `pattern`, `runtime_seconds` and `candidate_limit`; omitted limits become zero. Runtime is 0-86400 seconds, matching WiFi GPU 0.17.2; zero is unlimited. Larger values are rejected before a job is accepted. Unknown fields are rejected. Patterns contain at most 256 UTF-8 bytes and produce 8-63 password bytes. Supported tokens: `?d`, `?l`, `?u`, `?h`, `?H`, `?s`, `?a`, `?b`, `??`. Literal control characters, unknown tokens and a candidate space exceeding u64 are rejected. The rightmost position changes fastest. Preview returns an exact candidate count and up to three escaped/hex samples.
 
 The job's `gpu_batch` is frozen on acceptance. Automatic selection uses 262144 for one exact WPA2 EAPOL v2 record and 4096 otherwise. A startup `--gpu-batch` override applies only to new jobs. An idempotent retry returns its original job and effective settings, including after server defaults change.
 
 `Idempotency-Key` is an optional UUID bound to the exact uploaded SHA-256 and normalized settings. An identical retry returns HTTP 200 and the same UUID; a fresh submission returns 201 with `Location`. Different content conflicts (409). Bindings survive restarts and job deletion indefinitely; retrying a deleted binding also returns 409 and never recreates the work. Use a new key for deliberately new work. Filenames are bounded display metadata, never paths.
 
 Input and its containing directory are synchronized before the SQLite transaction is acknowledged. SQLite uses WAL and FULL synchronization. Startup removes abandoned staging files and job directories that have no committed database entry. Deletion retains the idempotency tombstone.
+
+## Incremental patterns
+
+Both multipart search metadata and the JSON preview request accept `increment`
+(default `false`), `increment_min` and `increment_max`. Bounds require
+`increment: true`, are whole numbers within 8–63, and must be ordered. The
+minimum defaults to 8; the maximum defaults to the supplied pattern length and
+is capped at that length. A pattern shorter than the minimum is rejected.
+
+For example, `{"pattern":"Home?d?d?d?d?d?d","increment":true,"increment_min":8,"increment_max":10}`
+searches `Home` plus four, five, then six digits. Each length uses a prefix of
+the supplied pattern's byte positions, including literals; no positions are
+appended. UTF-8 literals may be split at a byte boundary. Within each length,
+the rightmost position changes fastest. The combined count must fit u64.
+
+Preview includes `min_password_length_bytes`, `max_password_length_bytes` and
+`lengths`, an array of `{password_length_bytes, candidate_count}`. Its
+`candidate_count` is the combined count, and samples follow the combined search
+order. `password_length_bytes` is a number for a single length and `null` for a
+range. The example above contains 1,110,000 candidates across three lengths.
+
+An incremental search is one job. Its runtime/candidate budget covers the whole
+range per attempt; resuming grants a new attempt budget and continues from the
+combined checkpoint. Effective bounds are stored in the immutable search and
+normalized for idempotency, so omitted defaults and equivalent explicit bounds
+are identical. Fixed-length settings omit the new fields when serialized,
+preserving existing saved jobs and idempotency keys.
+
+Incremental submissions require an engine built with `--increment` support.
+The API probes this capability and rejects unsupported submissions with 400
+before creating a job. Fixed-length jobs continue to work with published WiFi
+GPU v0.17.2. Incremental use requires updated API, engine and client builds;
+the existing published artifacts do not include this feature.
 
 ## States and attempts
 

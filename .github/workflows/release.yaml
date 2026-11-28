@@ -31,7 +31,7 @@ jobs:
           if ($env:RELEASE_TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected vMAJOR.MINOR.PATCH' }
           $revision = git rev-parse "$($env:RELEASE_TAG)^{commit}"
           if ($LASTEXITCODE -ne 0 -or $revision -ne $env:SOURCE_SHA) { throw 'Tag does not identify this source revision' }
-          rustup toolchain install 1.93.0 --profile minimal
+          rustup toolchain install 1.93.0 --profile minimal --component rustfmt --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.93.0 build --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -44,6 +44,8 @@ jobs:
           $hash = (Get-FileHash dist/wifi-recovery-api-linux-amd64 -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  wifi-recovery-api-linux-amd64" | Set-Content dist/wifi-recovery-api-linux-amd64.sha256 -Encoding utf8NoBOM
           "Source: $($env:SOURCE_SHA)`nRust 1.93.0; Linux amd64. Native executable with embedded license notices (--licenses). CPU contract checks passed; hosted CI does not test AMD hardware." | Set-Content dist/release-notes.md -Encoding utf8NoBOM
+      - name: Test the exact packaged API with the real engine
+        run: bash .github/engine-contract.sh dist/wifi-recovery-api-linux-amd64
       - name: Publish immutable assets
         env:
           GH_TOKEN: ${{ github.token }}

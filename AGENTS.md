@@ -6,4 +6,11 @@ Run formatting, all-target Clippy with warnings denied, the four configured comp
 
 No deployment assets. The product is one executable. Releases need a new explicit release request. Remote testing belongs only under /home/wifi-service/wifi-suite and its subdirectories.
 
-No Docker-related files, container builds, image publication or container-based application tests. Run executables directly, with remote runtime dependencies kept under the same home directory.
+Ship and deploy direct executables, with remote runtime dependencies kept under the same home directory. Do not add deployment container assets or publish images without explicit user authorization.
+
+# Linux development environment
+
+- On Windows, prefer WSL Containers (`wslc.exe`) for local Linux builds, tests, and isolated Linux tooling. Use this in place of a long-lived WSL distribution or Docker Desktop for these tasks.
+- Use native Windows tooling for Windows builds and tests. Keep hardware-dependent validation on a supported target host when the required GPU or runtime is unavailable in local containers.
+- If `wslc` is unavailable, fall back to an existing WSL distribution and mention the fallback. Also allow a fallback when explicitly requested or when a concrete `wslc` limitation prevents the task; explain the limitation.
+- This preference covers local development and testing. It does not authorize publishing container images or changing deployment or release workflows.
