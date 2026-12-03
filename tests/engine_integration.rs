@@ -14,31 +14,22 @@ async fn accepted(response: reqwest::Response) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "Requires WIFI_TEST_ENGINE; checks advertised incremental capability at admission"]
-async fn incremental_capability_is_checked_before_acceptance() {
-    let engine = std::env::var_os("WIFI_TEST_ENGINE").unwrap();
-    let help = std::process::Command::new(engine)
-        .arg("--help")
-        .output()
-        .unwrap();
-    assert!(help.status.success());
-    let supports_increment = String::from_utf8_lossy(&help.stdout).contains("--increment");
+#[ignore = "Requires WIFI_TEST_ENGINE; checks the required v2 capabilities and incremental admission"]
+async fn v2_capabilities_and_incremental_admission() {
     let server = Server::start().await;
+    let capabilities = server.get("/v2/system/capabilities").await;
+    assert_eq!(capabilities["contract"], 2);
+    assert_eq!(capabilities["engine"]["schema"], 2);
+    assert_eq!(capabilities["engine"]["checkpoint_schema"], 2);
+    assert_eq!(capabilities["engine"]["mask_repetition"], true);
     let response = server
         .submit_search(
-            serde_json::json!({"pattern":"wrongpass", "increment":true}),
+            serde_json::json!({"mode":"mask","masks":[{"kind":"mask","value":"wrongpass"}], "increment":true}),
             None,
             INPUT.to_vec(),
         )
         .await;
-    assert_eq!(
-        response.status(),
-        if supports_increment { 201 } else { 400 }
-    );
-    if !supports_increment {
-        assert!(response.text().await.unwrap().contains("updated WiFi GPU"));
-        assert_eq!(server.get("/v1/jobs").await["total"], 0);
-    }
+    assert_eq!(response.status(), 201);
 }
 
 #[tokio::test]
@@ -67,9 +58,9 @@ async fn recovery_results_upload_identity_and_retries() {
         INPUT
     );
     let finished = server.wait(id, &["recovered"]).await;
-    assert_eq!(finished["progress"]["recovered_records"], 12);
+    assert_eq!(finished["progress"]["recovered_records"], "12");
     assert_eq!(finished["attempts"][0]["timing_complete"], true);
-    let result = server.get(&format!("/v1/jobs/{id}/result")).await;
+    let result = server.get(&format!("/v2/jobs/{id}/result")).await;
     assert_eq!(result["job_id"], id);
     assert_eq!(
         result["engine_result"]["matches"][0]["password_hex"],
@@ -102,7 +93,7 @@ async fn recovery_results_upload_identity_and_retries() {
     assert_eq!(
         server
             .http
-            .delete(format!("{}/v1/jobs/{owned_id}", server.url))
+            .delete(format!("{}/v2/jobs/{owned_id}", server.url))
             .send()
             .await
             .unwrap()
@@ -141,7 +132,7 @@ async fn queue_stop_resume_limits_and_crash_ownership() {
     server.wait(id, &["running"]).await;
     let owned_id = id.to_owned();
     server.restart().await;
-    let interrupted = server.get(&format!("/v1/jobs/{owned_id}")).await;
+    let interrupted = server.get(&format!("/v2/jobs/{owned_id}")).await;
     assert!(
         wifi_recovery_api::process::lock(&server.data.path().join("engine.lock")).is_ok(),
         "The old engine must have been reaped before readiness"
@@ -168,7 +159,7 @@ async fn rejects_invalid_uploads_and_corrupt_checkpoints() {
         .part("file", reqwest::multipart::Part::bytes(b"invalid".to_vec()));
     let response = server
         .http
-        .post(format!("{}/v1/jobs", server.url))
+        .post(format!("{}/v2/jobs", server.url))
         .multipart(invalid)
         .send()
         .await
@@ -192,10 +183,42 @@ async fn rejects_invalid_uploads_and_corrupt_checkpoints() {
 }
 
 #[tokio::test]
+#[ignore = "Requires WIFI_TEST_ENGINE; inconsistent counters must not advertise or admit resume"]
+async fn rejects_inconsistent_checkpoint_counters_before_resume() {
+    let server = Server::start().await;
+    let job = accepted(server.submit("unknown?d{4}", 1, 0, None).await).await;
+    let id = job["id"].as_str().unwrap();
+    server.wait(id, &["limit_reached"]).await;
+    let path = server.data.path().join("jobs").join(id).join("checkpoint");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let (payload, _) = original.rsplit_once("sha256\t").unwrap();
+    assert!(payload.contains("tested\t1\n"));
+    let invalid = payload.replace("tested\t1\n", "tested\t2\n");
+    let content = format!(
+        "{invalid}sha256\t{}\n",
+        hex::encode(Sha256::digest(invalid.as_bytes()))
+    );
+    std::fs::write(&path, content).unwrap();
+    let detail = server.get(&format!("/v2/jobs/{id}")).await;
+    assert_eq!(detail["resume_available"], false);
+    assert_eq!(server.action(id, "resume").await.status(), 409);
+    assert_eq!(
+        server.get(&format!("/v2/jobs/{id}")).await["attempts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    std::fs::write(&path, original).unwrap();
+    assert!(server.action(id, "resume").await.status().is_success());
+    server.wait(id, &["limit_reached"]).await;
+}
+
+#[tokio::test]
 #[ignore = "Requires WIFI_TEST_ENGINE; validates admission boundaries and HTTP errors"]
 async fn rejects_unsupported_runtime_before_acceptance() {
     let server = Server::start().await;
-    let response = server.submit("password", 1, 86401, None).await;
+    let response = server.submit("password", 1, u64::MAX, None).await;
     assert_eq!(response.status(), 400);
     let error: Value = response.json().await.unwrap();
     assert_eq!(error["error"]["code"], 400);
@@ -203,9 +226,9 @@ async fn rejects_unsupported_runtime_before_acceptance() {
         error["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("86400")
+            .contains("Time limit")
     );
-    assert_eq!(server.get("/v1/jobs").await["total"], 0);
+    assert_eq!(server.get("/v2/jobs").await["total"], "0");
     assert_eq!(
         std::fs::read_dir(server.data.path().join("staging"))
             .unwrap()
@@ -214,7 +237,7 @@ async fn rejects_unsupported_runtime_before_acceptance() {
     );
     let accepted = accepted(
         server
-            .submit("synthetic-test-password", 0, 86400, None)
+            .submit("synthetic-test-password", 0, 172800, None)
             .await,
     )
     .await;
@@ -239,7 +262,7 @@ async fn method_errors_use_the_json_contract() {
     for id in ["not-a-uuid", "%FF"] {
         let response = server
             .http
-            .get(format!("{}/v1/jobs/{id}", server.url))
+            .get(format!("{}/v2/jobs/{id}", server.url))
             .send()
             .await
             .unwrap();
@@ -263,8 +286,11 @@ async fn live_rates_resources_and_runtime_resume() {
     .await;
     let id = job["id"].as_str().unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
+    if std::env::var_os("WIFI_TEST_HIP").is_some() {
+        assert_eq!(job["execution"]["batch_size"], 4096);
+    }
     let live = loop {
-        let value = server.get(&format!("/v1/jobs/{id}")).await;
+        let value = server.get(&format!("/v2/jobs/{id}")).await;
         if value["progress"]["kh_per_second"]
             .as_f64()
             .is_some_and(|n| n > 0.0)
@@ -288,13 +314,10 @@ async fn live_rates_resources_and_runtime_resume() {
     assert!(p["candidate_hex"].as_str().is_some());
     assert!(p["estimated_full_seconds"].as_f64().unwrap() > 0.0);
     assert!(p["search_eta_seconds"].as_f64().unwrap() > 0.0);
-    let resources = server.get("/v1/system").await;
+    let resources = server.get("/v2/system").await;
     #[cfg(unix)]
     assert!(
-        resources["resources"]["memory_total_bytes"]
-            .as_u64()
-            .unwrap()
-            > 0
+        wifi_recovery_api::wire::count(&resources["resources"]["memory_total_bytes"]).unwrap() > 0
     );
     if std::env::var_os("WIFI_TEST_HIP").is_some() {
         assert!(
@@ -302,14 +325,17 @@ async fn live_rates_resources_and_runtime_resume() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|gpu| gpu["utilization_percent"].as_u64().unwrap_or(0) > 0)
+                .any(
+                    |gpu| wifi_recovery_api::wire::count(&gpu["utilization_percent"]).unwrap_or(0)
+                        > 0
+                )
         );
     }
     let limited = server.wait(id, &["limit_reached"]).await;
     let previous = limited["total_active_seconds"].as_f64().unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
-        server.get(&format!("/v1/jobs/{id}")).await["total_active_seconds"],
+        server.get(&format!("/v2/jobs/{id}")).await["total_active_seconds"],
         previous
     );
     accepted(server.action(id, "resume").await).await;

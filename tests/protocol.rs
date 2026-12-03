@@ -1,21 +1,21 @@
 use serde_json::json;
 use wifi_recovery_api::{
     engine,
-    model::{Progress, Search, State},
+    model::{Progress, State},
     telemetry::{Observation, age_estimates, stop_live},
 };
 
 #[test]
 fn shared_job_fixture_round_trips_without_contract_changes() {
     let value: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/job-v1.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/job-v2.json")).unwrap();
     let job: wifi_recovery_api::model::Job = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(job).unwrap(), value);
 }
 
 #[test]
 fn engine_exits_must_agree_with_verified_results() {
-    let mut result = json!({"schema":1,"version":"0.17.2","status":"exhausted","total_records":1,"recovered":0,"matches":[]});
+    let mut result = json!({"schema":2,"version":"0.17.2","status":"exhausted","total_records":1,"recovered":0,"matches":[]});
     assert_eq!(engine::outcome(Some(2), &result).unwrap(), State::Exhausted);
     assert!(engine::outcome(Some(0), &result).is_err());
     result["status"] = "recovered".into();
@@ -29,22 +29,15 @@ fn engine_exits_must_agree_with_verified_results() {
 
 #[test]
 fn attempt_budget_and_rates_have_independent_freshness() {
-    let search = Search {
-        pattern: "password?d".into(),
-        candidate_limit: 10,
-        runtime_seconds: 30,
-        ..Search::default()
-    };
     let mut sample = Observation {
         start_offset: 50,
+        candidate_limit: 10,
         ..Observation::default()
     };
-    sample.throughput("status=running derivations_per_second=4000");
     sample.snapshot(
-        &json!({"next_candidate":54,"tested_candidates":54,"total_candidates":100,
-        "telemetry":{"run_started_at_ms":12,"elapsed_seconds":2,"candidates_per_second":2000,
+        &json!({"next_candidate":"54","tested_candidates":"4","total_candidates":"50",
+        "telemetry":{"run_started_at_ms":"12","derivations_per_second":4000,"elapsed_seconds":2,"candidates_per_second":2000,
         "search_eta_seconds":23,"runtime_remaining_seconds":28}}),
-        &search,
     );
     assert_eq!(sample.progress.candidate_limit_remaining, Some(6));
     assert_eq!(sample.progress.kh_per_second, Some(4.0));
@@ -71,7 +64,10 @@ fn attempt_budget_and_rates_have_independent_freshness() {
 fn checkpoint_checksum_and_identity_are_checked() {
     use sha2::{Digest, Sha256};
     let directory = tempfile::tempdir().unwrap();
-    let payload = format!("WIFI-GPU-SESSION\t1\njob\t{}\nnext\t5\n", "ab".repeat(32));
+    let payload = format!(
+        "WIFI-GPU-CHECKPOINT\t2\njob\t{}\ninitial\t0\nnext\t5\ntested\t5\n",
+        "ab".repeat(32)
+    );
     let content = format!(
         "{payload}sha256\t{}\n",
         hex::encode(Sha256::digest(payload.as_bytes()))
@@ -81,4 +77,28 @@ fn checkpoint_checksum_and_identity_are_checked() {
     assert!(engine::checkpoint_ready(directory.path()).is_ok());
     std::fs::write(&path, content.replace("next\t5", "next\t6")).unwrap();
     assert!(engine::checkpoint_ready(directory.path()).is_err());
+}
+
+#[test]
+fn checkpoint_counters_must_be_consistent_even_with_a_valid_checksum() {
+    use sha2::{Digest, Sha256};
+    let directory = tempfile::tempdir().unwrap();
+    for (initial, next, tested, valid) in [
+        (0, 0, 0, true),
+        (50, 55, 2, true),
+        (50, 49, 0, false),
+        (50, 55, 6, false),
+        (u64::MAX, 0, 0, false),
+    ] {
+        let payload = format!(
+            "WIFI-GPU-CHECKPOINT\t2\njob\t{}\ninitial\t{initial}\nnext\t{next}\ntested\t{tested}\n",
+            "ab".repeat(32)
+        );
+        let content = format!(
+            "{payload}sha256\t{}\n",
+            hex::encode(Sha256::digest(payload.as_bytes()))
+        );
+        std::fs::write(directory.path().join("checkpoint"), content).unwrap();
+        assert_eq!(engine::checkpoint_ready(directory.path()).is_ok(), valid);
+    }
 }

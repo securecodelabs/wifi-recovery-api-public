@@ -1,4 +1,8 @@
-# Local validation — 2026-11-24
+# Historical v1 validation — 2026-11-24
+
+This report applies only to the initial v1 release. For the current implementation,
+see [v2 releases and validation](v2-release.md). Do not use the historical hashes,
+runtime paths or test counts below as v2 release evidence.
 
 Implementation source: `26d612f5cbb12eb68e8bf56996d860c20cad3965`. Subsequent documentation commits do not change the executable. Version: 0.1.0; Rust: 1.93.0; engine: public WiFi GPU 0.17.2. This report records local validation before repository publication. The v0.1.0 release uses the exact Linux executable identified below; release notes identify the final source revision and hosted CI run.
 

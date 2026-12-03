@@ -11,3 +11,7 @@ Linux runs `bash .github/security.sh` locally and in CI. It installs checksum-pi
 CI uses hosted Linux, and the CLI additionally uses hosted Windows. Workflows pin action SHAs, use minimal permissions, bound job time and retain redacted reports for seven days. Weekly checks refresh advisory results; Dependabot groups ordinary dependency changes. CPU engine integration tests do not imply GPU coverage.
 
 Only an explicit release request authorizes tags, repository publication or the manual release workflow. Ordinary builds, tests and commits are local operations. Release assets are one executable and its checksum, with source revision in release notes. Docker and deployment assets are outside scope.
+
+## Matched v2 contract checks
+
+Run `.github/engine-contract.sh /path/to/api` with `WIFI_TEST_ENGINE`, `WIFI_TEST_WORDLISTS`, and `WIFI_TEST_CATALOG` pointing at locally tested builds. Hosted CI/release checks require repository variables `WIFI_GPU_ARCHIVE_URL`, `WIFI_GPU_ARCHIVE_SHA256`, `WIFI_WORDLISTS_ARCHIVE_URL`, and `WIFI_WORDLISTS_ARCHIVE_SHA256` for reviewed matched archives. No v2 engine archive is published by this uncommitted source change; configure those pins after the corresponding artifacts exist. Missing pins fail clearly rather than skipping integration or using the old protocol. Workflow triggers are unchanged.

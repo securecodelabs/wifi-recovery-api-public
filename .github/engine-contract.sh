@@ -2,13 +2,31 @@
 set -euo pipefail
 api="$(realpath "${1:?Pass the API executable to test}")"
 chmod +x "$api"
-mkdir -p .tools/engine
-archive=.tools/engine.tar.gz
-checksum=9cb7d3256716195852a8aa89021ff3ff36cb7c03c0720f2b8a8a5b449858b0ec
-if ! printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status 2>/dev/null; then
-  curl --fail --location --silent --show-error https://github.com/securecodelabs/wifi-gpu-public/releases/download/v0.17.2/wifi-gpu-v0.17.2-linux-amd64.tar.gz --output "$archive"
+# Local development uses explicit matched binaries. Hosted checks require reviewed
+# archive pins; an older public release must never silently stand in for v2.
+fetch() {
+  local name="$1" url="$2" checksum="$3"
+  [[ "$url" == https://* && "$checksum" =~ ^[0-9a-f]{64}$ ]] || {
+    printf '%s\n' "Set matched v2 $name archive URL and SHA256, or use local WIFI_TEST_* paths." >&2
+    return 1
+  }
+  mkdir -p ".tools/$name"
+  local archive=".tools/$name-$checksum.tar.gz"
+  if ! printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status 2>/dev/null; then
+    curl --fail --location --silent --show-error "$url" --output "$archive"
+  fi
+  printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
+  tar --no-same-owner -xzf "$archive" -C ".tools/$name"
+}
+if [[ -z "${WIFI_TEST_ENGINE:-}" ]]; then
+  fetch engine "${WIFI_GPU_ARCHIVE_URL:-}" "${WIFI_GPU_ARCHIVE_SHA256:-}"
+  export WIFI_TEST_ENGINE="$PWD/.tools/engine/bin/wifi-gpu"
 fi
-printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
-tar -xzf "$archive" -C .tools/engine
-env -u WIFI_TEST_HIP WIFI_TEST_ENGINE="$PWD/.tools/engine/bin/wifi-gpu" WIFI_TEST_API="$api" \
-  cargo +1.93.0 test --locked --test engine_integration -- --ignored --test-threads=1
+if [[ -z "${WIFI_TEST_WORDLISTS:-}" ]]; then
+  fetch wordlists "${WIFI_WORDLISTS_ARCHIVE_URL:-}" "${WIFI_WORDLISTS_ARCHIVE_SHA256:-}"
+  export WIFI_TEST_WORDLISTS="$PWD/.tools/wordlists/bin/wifi-wordlists"
+  export WIFI_TEST_CATALOG="$PWD/.tools/wordlists/share/wifi-wordlists/catalog.toml"
+fi
+: "${WIFI_TEST_CATALOG:?Set WIFI_TEST_CATALOG for the local helper}"
+env -u WIFI_TEST_HIP WIFI_TEST_API="$api" \
+  cargo +1.93.0 test --locked --test engine_integration --test increment --test library_integration -- --ignored --test-threads=1

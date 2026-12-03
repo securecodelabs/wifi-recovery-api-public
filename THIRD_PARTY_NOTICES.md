@@ -19770,7 +19770,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## pin-project-lite 0.2.18
+## pin-project-lite 0.2.19
 
 License: Apache-2.0 OR MIT
 Source: https://github.com/taiki-e/pin-project-lite

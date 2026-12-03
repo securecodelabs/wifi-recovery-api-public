@@ -26,6 +26,9 @@ pub struct App {
     pub changed: Notify,
     pub shutdown: CancellationToken,
     pub resources: RwLock<Resources>,
+    pub capabilities: serde_json::Value,
+    pub library_gate: Arc<Semaphore>,
+    pub library_cancel: Mutex<Option<(Uuid, CancellationToken)>>,
     _ownership: File,
 }
 
@@ -34,11 +37,14 @@ impl App {
         let config = config.normalize()?;
         let ownership = process::lock(&config.data_dir.join("api.lock"))?;
         process::wait_guard(&config.data_dir.join("engine.lock")).await?;
-        engine::ready(&config).await?;
+        process::wait_guard(&config.data_dir.join("library.lock")).await?;
+        process::wait_guard(&config.data_dir.join("probe.lock")).await?;
+        initialize_storage(&config.data_dir)?;
+        let capabilities = engine::ready(&config).await?;
         let store = Store::open(&config.data_dir.join("jobs.sqlite3"))?;
         store.interrupt_unfinished()?;
         reconcile(&config.data_dir, &store)?;
-        Ok(Arc::new(Self {
+        let app = Arc::new(Self {
             config,
             store,
             mutation: Mutex::new(()),
@@ -46,8 +52,21 @@ impl App {
             changed: Notify::new(),
             shutdown: CancellationToken::new(),
             resources: RwLock::new(Resources::default()),
+            capabilities,
+            library_gate: Arc::new(Semaphore::new(1)),
+            library_cancel: Mutex::new(None),
             _ownership: ownership,
-        }))
+        });
+        if let Some(mut task) = app.store.task()?
+            && task.state == "running"
+        {
+            task.state = "interrupted".into();
+            task.error = Some("API stopped during this task; retry explicitly".into());
+            task.updated_at_ms = now_ms();
+            app.store.save_task(&task)?;
+        }
+        crate::library::reconcile(&app).await?;
+        Ok(app)
     }
 
     pub fn directory(&self, id: Uuid) -> PathBuf {
@@ -123,4 +142,30 @@ fn reconcile(root: &Path, store: &Store) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn initialize_storage(root: &Path) -> Result<()> {
+    let marker = root.join("storage-version");
+    if marker.exists() {
+        anyhow::ensure!(
+            std::fs::read_to_string(&marker)? == "2\n",
+            "Unsupported storage version; use a fresh v2 directory"
+        );
+    } else {
+        anyhow::ensure!(
+            !root.join("jobs.sqlite3").exists() && !root.join("jobs").exists(),
+            "Unmarked/legacy storage cannot be opened; preserve it and select a fresh v2 directory"
+        );
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(marker)?;
+        file.write_all(b"2\n")?;
+        file.sync_all()?;
+    }
+    for child in ["jobs", "staging", "wordlists"] {
+        std::fs::create_dir_all(root.join(child))?;
+    }
+    crate::upload::sync_directory(root)
 }

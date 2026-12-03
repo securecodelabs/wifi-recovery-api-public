@@ -35,6 +35,12 @@ async fn main() -> Result<()> {
         result = &mut server => { app.shutdown.cancel(); worker.await??; result??; }
         _ = shutdown_signal() => { app.shutdown.cancel(); worker.await??; finish_server(&mut server).await?; }
     }
+    // Let the active helper finish cancellation before dropping the runtime.
+    let _library = tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        app.library_gate.acquire(),
+    )
+    .await?;
     sampler.await?;
     Ok(())
 }

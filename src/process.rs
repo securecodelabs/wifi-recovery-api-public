@@ -38,30 +38,45 @@ pub async fn wait_guard(path: &Path) -> Result<()> {
     }
 }
 
-async fn bounded(mut stream: impl AsyncRead + Unpin, capacity: usize) -> Result<Vec<u8>> {
+pub(crate) async fn bounded(
+    mut stream: impl AsyncRead + Unpin,
+    capacity: usize,
+) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     let mut buffer = [0_u8; 8192];
+    let mut exceeded = false;
     loop {
         let read = stream.read(&mut buffer).await?;
         if read == 0 {
+            ensure!(!exceeded, "Executable output exceeded limit");
             return Ok(output);
         }
-        ensure!(
-            output.len() + read <= capacity,
-            "Engine validation output exceeded limit"
-        );
-        output.extend_from_slice(&buffer[..read]);
+        // Continue draining after overflow so the child cannot block on a full pipe.
+        if output.len() + read <= capacity && !exceeded {
+            output.extend_from_slice(&buffer[..read]);
+        } else {
+            exceeded = true;
+        }
     }
 }
 
-pub async fn probe(engine: &Path, args: &[OsString], timeout: Duration) -> Result<String> {
-    let mut child = Command::new(engine)
+pub async fn probe(
+    engine: &Path,
+    args: &[OsString],
+    timeout: Duration,
+    lock: &Path,
+) -> Result<String> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("__engine-guard")
+        .arg(lock)
+        .arg(std::process::id().to_string())
+        .arg(engine)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()?;
+    let parent = child.stdin.take();
     let stdout = child.stdout.take().context("Missing probe stdout")?;
     let stderr = child.stderr.take().context("Missing probe stderr")?;
     let operation = async {
@@ -72,17 +87,26 @@ pub async fn probe(engine: &Path, args: &[OsString], timeout: Duration) -> Resul
         )?;
         ensure!(
             status.success(),
-            "Engine rejected request: {}",
-            String::from_utf8_lossy(&stderr)
+            "Executable rejected request: {}",
+            String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr })
+                .chars()
+                .take(8192)
+                .collect::<String>()
         );
         Ok(String::from_utf8(stdout)?)
     };
-    tokio::time::timeout(timeout, operation)
-        .await
-        .context("Engine validation timed out")?
+    let result = tokio::time::timeout(timeout, operation).await;
+    drop(parent);
+    // Keep ownership until the guardian has reaped its child, also on timeout/output errors.
+    child.wait().await?;
+    result.context("Validation timed out")?
 }
 
 pub async fn stop(child: &mut Child) -> Result<std::process::ExitStatus> {
+    child.stdin.take();
+    if let Ok(status) = tokio::time::timeout(Duration::from_secs(1), child.wait()).await {
+        return Ok(status?);
+    }
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         let _ = nix::sys::signal::kill(
@@ -90,8 +114,6 @@ pub async fn stop(child: &mut Child) -> Result<std::process::ExitStatus> {
             nix::sys::signal::Signal::SIGTERM,
         );
     }
-    #[cfg(not(unix))]
-    child.start_kill()?;
     if let Ok(status) = tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
         return Ok(status?);
     }
@@ -113,16 +135,19 @@ pub async fn guard(args: Vec<OsString>) -> Result<i32> {
     }
     let mut child = Command::new(&args[2])
         .args(&args[3..])
-        .stdin(Stdio::null())
+        .env("WIFI_RECOVERY_PARENT_PIPE", "1")
+        .stdin(Stdio::piped())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()?;
+    // Child::wait closes Child.stdin; hold it separately until cancellation.
+    let child_parent = child.stdin.take();
     let mut input = tokio::io::stdin();
     let mut byte = [0_u8];
     let status = tokio::select! {
         status = child.wait() => status?,
-        _ = input.read(&mut byte) => stop(&mut child).await?,
+        _ = input.read(&mut byte) => { drop(child_parent); stop(&mut child).await? },
     };
     Ok(status.code().unwrap_or(1))
 }

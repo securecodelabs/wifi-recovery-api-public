@@ -64,15 +64,17 @@ struct Run {
 
 async fn execute(app: &App, job: &Job) -> Result<()> {
     let directory = app.directory(job.id);
+    engine::verify_artifacts(job, &directory)?;
     let previous = engine::document(&directory.join("result.json")).ok();
     let mut run = spawn(app, job, &directory).await?;
     run.observation.previous_run = previous
         .as_ref()
-        .and_then(|v| v["telemetry"]["run_started_at_ms"].as_u64());
+        .and_then(|v| crate::wire::count(&v["telemetry"]["run_started_at_ms"]));
     run.observation.start_offset = previous
         .as_ref()
-        .and_then(|v| v["next_candidate"].as_u64())
-        .unwrap_or(0);
+        .and_then(|v| crate::wire::count(&v["next_candidate"]))
+        .unwrap_or(job.search.candidate_offset);
+    run.observation.candidate_limit = job.effective().candidate_limit;
     let result = monitor(app, job, &directory, &mut run).await;
     run.parent_pipe.take();
     let waited = run.child.wait().await;
@@ -96,11 +98,20 @@ async fn execute(app: &App, job: &Job) -> Result<()> {
         &mut run.last_document,
     );
     let outcome = completed.and_then(|status| {
-        let value = run
-            .last_document
-            .as_ref()
-            .context("Engine produced no result for this attempt")?;
-        engine::outcome(status.code(), value)
+        let value = run.last_document.as_ref().with_context(|| {
+            run.observation.error.clone().unwrap_or_else(|| {
+                format!(
+                    "Engine produced no result for this attempt: {}",
+                    run.observation.stderr_tail.trim()
+                )
+            })
+        })?;
+        engine::outcome(status.code(), value).with_context(|| {
+            run.observation
+                .error
+                .clone()
+                .unwrap_or_else(|| run.observation.stderr_tail.trim().to_owned())
+        })
     });
     let state = outcome.as_ref().copied().unwrap_or(State::Failed);
     let _mutation = app.mutation.lock().await;
@@ -190,7 +201,7 @@ async fn monitor(
 
 fn update_snapshot(
     directory: &Path,
-    job: &Job,
+    _job: &Job,
     observation: &mut Observation,
     previous: &mut Option<Value>,
 ) {
@@ -198,14 +209,14 @@ fn update_snapshot(
         return;
     };
     if previous.as_ref() == Some(&value)
-        || value["telemetry"]["run_started_at_ms"].as_u64() == observation.previous_run
+        || crate::wire::count(&value["telemetry"]["run_started_at_ms"]) == observation.previous_run
     {
         return;
     }
     if engine::validate_result(&value).is_err() {
         return;
     }
-    observation.snapshot(&value, &job.search);
+    observation.snapshot(&value);
     *previous = Some(value);
 }
 
@@ -213,7 +224,7 @@ fn observe(observation: &mut Observation, stdout: bool, line: &str) {
     if stdout {
         observation.activity(line);
     } else {
-        observation.throughput(line);
+        observation.stderr(line);
     }
 }
 
@@ -248,7 +259,7 @@ fn persist(
     Ok(())
 }
 
-async fn drain(
+pub(crate) async fn drain(
     mut pipe: impl AsyncRead + Unpin,
     stdout: bool,
     tx: mpsc::Sender<(bool, String)>,
@@ -262,6 +273,9 @@ async fn drain(
     loop {
         let count = pipe.read(&mut buffer).await?;
         if count == 0 {
+            if !line.is_empty() {
+                send_line(&tx, stdout, &line, oversized);
+            }
             return Ok(());
         }
         let keep = count.min((1024 * 1024_usize).saturating_sub(retained));

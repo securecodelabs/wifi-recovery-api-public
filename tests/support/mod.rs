@@ -17,7 +17,14 @@ pub struct Server {
 
 impl Server {
     pub async fn start() -> Self {
+        Self::configured(None).await
+    }
+
+    pub async fn configured(catalog: Option<&str>) -> Self {
         let data = tempfile::tempdir().unwrap();
+        if let Some(catalog) = catalog {
+            std::fs::write(data.path().join("catalog.toml"), catalog).unwrap();
+        }
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = socket.local_addr().unwrap();
         drop(socket);
@@ -84,7 +91,7 @@ impl Server {
         bytes: Vec<u8>,
     ) -> Response {
         self.submit_search(
-            json!({"pattern":pattern,"candidate_limit":limit,"runtime_seconds":runtime}),
+            json!({"mode":"mask","masks":[{"kind":"mask","value":pattern}],"candidate_limit":limit.to_string(),"time_limit_seconds":runtime.to_string()}),
             key,
             bytes,
         )
@@ -98,14 +105,14 @@ impl Server {
         bytes: Vec<u8>,
     ) -> Response {
         let form = multipart::Form::new()
-            .text("metadata", search.to_string())
+            .text("metadata", json!({"search":search}).to_string())
             .part(
                 "file",
                 multipart::Part::bytes(bytes).file_name("synthetic.hc22000"),
             );
         let mut request = self
             .http
-            .post(format!("{}/v1/jobs", self.url))
+            .post(format!("{}/v2/jobs", self.url))
             .multipart(form);
         if let Some(key) = key {
             request = request.header("Idempotency-Key", key.to_string());
@@ -128,7 +135,8 @@ impl Server {
 
     pub async fn action(&self, id: &str, action: &str) -> Response {
         self.http
-            .post(format!("{}/v1/jobs/{id}/{action}", self.url))
+            .post(format!("{}/v2/jobs/{id}/{action}", self.url))
+            .json(&json!({}))
             .send()
             .await
             .unwrap()
@@ -137,7 +145,7 @@ impl Server {
     pub async fn wait(&self, id: &str, expected: &[&str]) -> Value {
         let deadline = Instant::now() + Duration::from_secs(75);
         loop {
-            let job = self.get(&format!("/v1/jobs/{id}")).await;
+            let job = self.get(&format!("/v2/jobs/{id}")).await;
             let state = job["state"].as_str().unwrap();
             if expected.contains(&state) {
                 return job;
@@ -154,7 +162,7 @@ fn launch(data: &std::path::Path, address: &str) -> Child {
         .map(PathBuf::from)
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_wifi-recovery-api").into());
     let engine =
-        std::env::var_os("WIFI_TEST_ENGINE").expect("Set WIFI_TEST_ENGINE to WiFi GPU 0.17.2");
+        std::env::var_os("WIFI_TEST_ENGINE").expect("Set WIFI_TEST_ENGINE to the v2 engine");
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -167,7 +175,24 @@ fn launch(data: &std::path::Path, address: &str) -> Child {
         .arg("--engine")
         .arg(engine);
     if std::env::var_os("WIFI_TEST_HIP").is_none() {
-        command.arg("--cpu");
+        command.args([
+            "--backend",
+            "cpu",
+            "--cpu-threads",
+            "2",
+            "--batch-size",
+            "16",
+        ]);
+    }
+    command.arg("--wordlists").arg(
+        std::env::var_os("WIFI_TEST_WORDLISTS").expect("Set WIFI_TEST_WORDLISTS to the helper"),
+    );
+    if data.join("catalog.toml").is_file() {
+        command
+            .arg("--wordlists-config")
+            .arg(data.join("catalog.toml"));
+    } else if let Some(catalog) = std::env::var_os("WIFI_TEST_CATALOG") {
+        command.arg("--wordlists-config").arg(catalog);
     }
     command
         .stdin(Stdio::null())
