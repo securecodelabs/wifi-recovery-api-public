@@ -5,11 +5,11 @@ Use this matched set for the v2 service and CLI:
 | Project | Version |
 | --- | --- |
 | [wifi-gpu-public](https://github.com/securecodelabs/wifi-gpu-public/releases/tag/v0.18.0) | 0.18.0 |
-| [wifi-wordlists-public](https://github.com/securecodelabs/wifi-wordlists-public/releases/tag/v0.8.0) | 0.8.0 |
+| [wifi-wordlists-public](https://github.com/securecodelabs/wifi-wordlists-public/releases/tag/v0.8.1) | 0.8.1 |
 | [wifi-cap2hashcat-public](https://github.com/securecodelabs/wifi-cap2hashcat-public/releases/tag/v0.4.0) | 0.4.0 |
 | [wifi-recovery-api-public](https://github.com/securecodelabs/wifi-recovery-api-public/releases/tag/v0.2.0) | 0.2.0 |
 | [wifi-recovery-client-public](https://github.com/securecodelabs/wifi-recovery-client-public/releases/tag/v0.3.0) | 0.3.0 |
-| [wifi-recovery-deploy-public](https://github.com/securecodelabs/wifi-recovery-deploy-public/releases/tag/v0.1.0) | 0.1.0 |
+| [wifi-recovery-deploy-public](https://github.com/securecodelabs/wifi-recovery-deploy-public/releases/tag/v0.1.1) | 0.1.1 |
 
 The engine, API and client use protocol/checkpoint v2. The helper's catalog,
 library and preparation formats have their own versions. Old command aliases,
@@ -75,3 +75,11 @@ data, and activate v2 with fresh `data-v2`. Verify actual recovery, restart
 persistence and unchanged redeployment. The deployment role retains immutable
 application/runtime directories and restores the previous unit/link if activation
 fails; data backups remain the operator's responsibility.
+
+## Linux CPU compatibility correction
+
+The 0.8.0 published Linux helper could execute AVX during preparation on a CPU
+without AVX, causing SIGILL. Version 0.8.1 pins the Rust and native C build
+baseline and tests preparation without AVX in CI and release packaging. Use
+deployment 0.1.1 for the corrected immutable helper pins. Other executable
+versions and library formats are unchanged.
