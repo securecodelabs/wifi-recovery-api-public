@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — 2026-12-03
+
+- Accept verified results for all 100,000 records supported by engine admission.
+- Allow result documents up to 128 MiB while retaining the 32 MiB checkpoint bound.
+- Test 10,000/10,001/100,000-record completion and reject 100,001 records before queueing.
+
 ## 0.2.0 — 2026-12-03
 
 - Move to clean HTTP contract v2 with no v1 routes, aliases or storage migration.

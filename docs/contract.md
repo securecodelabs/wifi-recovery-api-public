@@ -56,6 +56,12 @@ literals. This notation is a wifi-gpu extension, unsupported by Hashcat.
 
 ## Uploads and persistence
 
+HC22000 admission and result validation support up to **100,000 unique records**,
+matching the engine. Excess records fail preview/submission before a job is queued.
+The independent upload byte limit still applies. Results are bounded at **128 MiB**
+in the API and client to accommodate verified matches and escaped byte displays;
+checkpoints and ordinary client responses retain their 32 MiB bounds.
+
 Metadata: 256 KiB. Defaults: HC22000 8 MiB, each mask/kernel 1 MiB; maximum 32 mask files and one kernel. Logical names contain ASCII letters, digits, dot, underscore or hyphen, never paths. Missing, duplicate and unreferenced parts fail. Original filenames are display metadata. Wordlists are never uploaded. Upload deadline is 60 seconds with four receiving slots. Library-dependent validation is serialized; guarded scans have a one-hour deadline. Client preview/submission/resume permits two hours. Large-list loading/restoration during recovery reports stages and can be stopped.
 
 Optional UUID `Idempotency-Key` binds normalized search, frozen execution and artifact names/hashes/sizes. An identical accepted retry returns HTTP 200 and the original job even while busy; new work returns 201 with Location. Changed content or a deleted binding returns 409. Tombstones survive deletion/restart; there are no automatic submission retries.

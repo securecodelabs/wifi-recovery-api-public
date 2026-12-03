@@ -7,14 +7,22 @@ Use this matched set for the v2 service and CLI:
 | [wifi-gpu-public](https://github.com/securecodelabs/wifi-gpu-public/releases/tag/v0.18.0) | 0.18.0 |
 | [wifi-wordlists-public](https://github.com/securecodelabs/wifi-wordlists-public/releases/tag/v0.8.1) | 0.8.1 |
 | [wifi-cap2hashcat-public](https://github.com/securecodelabs/wifi-cap2hashcat-public/releases/tag/v0.4.0) | 0.4.0 |
-| [wifi-recovery-api-public](https://github.com/securecodelabs/wifi-recovery-api-public/releases/tag/v0.2.0) | 0.2.0 |
-| [wifi-recovery-client-public](https://github.com/securecodelabs/wifi-recovery-client-public/releases/tag/v0.3.0) | 0.3.0 |
-| [wifi-recovery-deploy-public](https://github.com/securecodelabs/wifi-recovery-deploy-public/releases/tag/v0.1.1) | 0.1.1 |
+| [wifi-recovery-api-public](https://github.com/securecodelabs/wifi-recovery-api-public/releases/tag/v0.2.1) | 0.2.1 |
+| [wifi-recovery-client-public](https://github.com/securecodelabs/wifi-recovery-client-public/releases/tag/v0.3.1) | 0.3.1 |
+| [wifi-recovery-deploy-public](https://github.com/securecodelabs/wifi-recovery-deploy-public/releases/tag/v0.1.2) | 0.1.2 |
 
 The engine, API and client use protocol/checkpoint v2. The helper's catalog,
 library and preparation formats have their own versions. Old command aliases,
 v1 HTTP routes, v1 checkpoints and v1 job storage are not supported. Start the
 API with fresh storage; keep old data separately for historical results or rollback.
+
+## Record-limit and deployment preflight patch
+
+API 0.2.1 and client 0.3.1 accept results for up to 100,000 records, matching
+engine admission. Result documents have a separate 128 MiB bound; ordinary
+client responses and checkpoints retain their 32 MiB bounds. Deployment 0.1.2
+verifies actual staged-helper preparation, casing and Lithuanian transliteration
+in isolated temporary storage before activation. Existing v2 data stays in place.
 
 ## Explicit searches
 

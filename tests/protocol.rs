@@ -28,6 +28,41 @@ fn engine_exits_must_agree_with_verified_results() {
 }
 
 #[test]
+fn result_counts_match_engine_admission_including_partial_recovery() {
+    let mut result = json!({"schema":2,"status":"exhausted","total_records":1,"recovered":1,
+        "matches":[{"verified":true,"password_hex":hex::encode("password")}]});
+    for total in [1, 10_000, 10_001, 100_000] {
+        result["total_records"] = total.into();
+        assert_eq!(engine::outcome(Some(2), &result).unwrap(), State::Exhausted);
+    }
+    for total in [0, 100_001] {
+        result["total_records"] = total.into();
+        assert!(engine::validate_result(&result).is_err());
+    }
+    result["total_records"] = 100_000.into();
+    result["recovered"] = 2.into();
+    assert!(engine::validate_result(&result).is_err());
+}
+
+#[test]
+fn large_results_are_read_but_the_result_and_checkpoint_bounds_remain_enforced() {
+    use std::io::Write;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("result.json");
+    // A real large result can exceed the old 32 MiB bound. Whitespace avoids
+    // allocating thousands of unrelated match objects in this reader test.
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(&vec![b' '; 32 * 1024 * 1024]).unwrap();
+    file.write_all(b"{\"schema\":2}").unwrap();
+    assert_eq!(engine::document(&path).unwrap()["schema"], 2);
+    file.set_len(engine::RESULT_LIMIT + 1).unwrap();
+    assert!(engine::document(&path).is_err());
+    let checkpoint = std::fs::File::create(directory.path().join("checkpoint")).unwrap();
+    checkpoint.set_len(32 * 1024 * 1024 + 1).unwrap();
+    assert!(engine::checkpoint_ready(directory.path()).is_err());
+}
+
+#[test]
 fn attempt_budget_and_rates_have_independent_freshness() {
     let mut sample = Observation {
         start_offset: 50,

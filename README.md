@@ -1,6 +1,6 @@
 # WiFi recovery API
 
-Version **0.2.0**. See the [matched v2 releases, examples and upgrade procedure](docs/v2-release.md).
+Version **0.2.1**. See the [matched v2 releases, examples and upgrade procedure](docs/v2-release.md).
 
 A Rust/Axum service for explicit wordlist, mask, append and prepend recovery. It accepts HC22000 plus bounded mask/kernel artifacts, runs a durable recovery FIFO, and manages immutable server wordlists through the existing helper. One library change runs only while recovery is idle.
 
