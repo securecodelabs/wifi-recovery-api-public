@@ -1,8 +1,10 @@
 use crate::{
     app::App,
+    engine,
     error::{ApiError, ApiResult},
-    model::{Job, Progress, Search, State, now_ms},
-    pattern, process,
+    library,
+    model::{Artifact, Job, Progress, Request, State, now_ms},
+    search::MaskSource,
 };
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -11,18 +13,22 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use sha2::{Digest, Sha256};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 struct Upload {
     staging: TempDir,
-    search: Search,
+    request: Request,
     filename: String,
-    bytes: u64,
-    digest: String,
-    gpu_batch: u32,
+    artifacts: BTreeMap<String, Artifact>,
+    mask_ranges: Vec<crate::model::MaskRange>,
 }
 
 pub async fn submit(
@@ -30,7 +36,6 @@ pub async fn submit(
     headers: HeaderMap,
     body: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<(StatusCode, HeaderMap, Json<Job>)> {
-    let body = body.map_err(ApiError::invalid)?;
     let _slot = app.uploads.try_acquire().map_err(|_| {
         ApiError(
             StatusCode::TOO_MANY_REQUESTS,
@@ -39,30 +44,120 @@ pub async fn submit(
     })?;
     let key = headers
         .get("Idempotency-Key")
-        .map(|value| {
-            value
-                .to_str()
-                .map_err(ApiError::invalid)
-                .and_then(|text| Uuid::parse_str(text).map_err(ApiError::invalid))
-        })
+        .map(|v| Uuid::parse_str(v.to_str().map_err(ApiError::invalid)?).map_err(ApiError::invalid))
         .transpose()?;
-    let upload = tokio::time::timeout(Duration::from_secs(60), receive(&app, body))
-        .await
-        .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "Upload timed out".into()))?
-        .map_err(ApiError::invalid)?;
-    let settings = serde_json::to_vec(&upload.search).map_err(anyhow::Error::from)?;
-    let fingerprint = hex::encode(Sha256::digest(
-        [upload.digest.as_bytes(), &settings].concat(),
-    ));
-    let _mutation = app.mutation.lock().await;
-    if let Some(job) = key
-        .map(|key| app.store.replay(key, &fingerprint))
+    let mut upload = timed_receive(&app, body, true).await?;
+    // Accepted retries use their saved defaults, even while a library task is busy.
+    if let Some(saved) = key
+        .map(|k| app.store.requested(k))
         .transpose()
         .map_err(ApiError::conflict)?
         .flatten()
     {
+        replay_defaults(&mut upload.request, &saved);
+        let job = app
+            .store
+            .replay(key.context("Missing request key")?, &fingerprint(&upload)?)
+            .map_err(ApiError::conflict)?
+            .context("Accepted request disappeared")?;
         return response(&app, StatusCode::OK, job);
     }
+    let _library = library::gate(&app)?;
+    validate(&app, &mut upload)
+        .await
+        .map_err(ApiError::invalid)?;
+    let fingerprint = fingerprint(&upload)?;
+    let job = make_job(&upload)?;
+    // References precede durable admission; startup reconciles a crash between these writes.
+    library::retain_new(&app, job.id, &job.search.wordlist_ids).await?;
+    let result = publish(&app, &upload, &job, key, &fingerprint).await;
+    if result.is_err() {
+        library::release(&app, job.id, &job.search.wordlist_ids).await?;
+    }
+    result?;
+    app.changed.notify_one();
+    response(&app, StatusCode::CREATED, job)
+}
+
+pub async fn preview(
+    HttpState(app): HttpState<Arc<App>>,
+    body: Result<Multipart, axum::extract::multipart::MultipartRejection>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let _slot = app.uploads.try_acquire().map_err(ApiError::conflict)?;
+    let mut upload = timed_receive(&app, body, false).await?;
+    let _library = library::gate(&app)?;
+    let mut value = validate(&app, &mut upload)
+        .await
+        .map_err(ApiError::invalid)?;
+    value["request"] = serde_json::to_value(&upload.request).map_err(anyhow::Error::from)?;
+    Ok(Json(value))
+}
+
+async fn timed_receive(
+    app: &App,
+    body: Result<Multipart, axum::extract::multipart::MultipartRejection>,
+    hashes: bool,
+) -> ApiResult<Upload> {
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        receive(app, body.map_err(ApiError::invalid)?, hashes),
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "Upload timed out".into()))?
+    .map_err(ApiError::invalid)
+}
+
+fn replay_defaults(request: &mut Request, job: &Job) {
+    if request.search.wordlist_format.is_none() {
+        request
+            .search
+            .wordlist_format
+            .clone_from(&job.search.wordlist_format);
+    }
+    normalize(&mut request.search);
+    request.execution = job.execution.overlay(&request.execution);
+}
+
+fn normalize(search: &mut crate::model::Search) {
+    if search.increment {
+        search
+            .increment_min
+            .get_or_insert(if search.mode == crate::search::Mode::Mask {
+                8
+            } else {
+                1
+            });
+        search.increment_max.get_or_insert(63);
+    }
+}
+
+async fn validate(app: &App, upload: &mut Upload) -> Result<serde_json::Value> {
+    normalize(&mut upload.request.search);
+    library::validate(&app.config, &mut upload.request.search).await?;
+    upload.request.execution = app.config.resolve(&upload.request.execution);
+    let backends: Vec<String> = serde_json::from_value(app.capabilities["backends"].clone())?;
+    upload.request.execution.validate(&backends)?;
+    let value = engine::preview(&app.config, &upload.request, upload.staging.path()).await?;
+    upload.request.execution = engine::resolved(&value, &upload.request.execution)?;
+    upload.mask_ranges = serde_json::from_value(value["mask_ranges"].clone())?;
+    Ok(value)
+}
+
+fn fingerprint(upload: &Upload) -> Result<String> {
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(
+        &upload.request,
+        &upload.artifacts,
+    ))?)))
+}
+
+async fn publish(
+    app: &App,
+    upload: &Upload,
+    job: &Job,
+    key: Option<Uuid>,
+    fingerprint: &str,
+) -> ApiResult<()> {
+    let _mutation = app.mutation.lock().await;
     let (_, count) = app.store.list(0, 0)?;
     if count >= u64::from(app.config.max_jobs) {
         return Err(ApiError(
@@ -70,20 +165,17 @@ pub async fn submit(
             "Job storage is full".into(),
         ));
     }
-    let job = make_job(&upload);
     let directory = app.directory(job.id);
     std::fs::rename(upload.staging.path(), &directory).map_err(anyhow::Error::from)?;
     sync_directory(directory.parent().context("Missing jobs parent")?)?;
-    if let Err(error) = app.store.insert(
-        &job,
-        key.map(|key| (key, fingerprint.as_str())),
-        app.config.max_jobs,
-    ) {
+    if let Err(error) =
+        app.store
+            .insert(job, key.map(|key| (key, fingerprint)), app.config.max_jobs)
+    {
         let _ = std::fs::remove_dir_all(&directory);
         return Err(error.into());
     }
-    app.changed.notify_one();
-    response(&app, StatusCode::CREATED, job)
+    Ok(())
 }
 
 fn response(
@@ -94,139 +186,152 @@ fn response(
     let mut headers = HeaderMap::new();
     headers.insert(
         "Location",
-        format!("/v1/jobs/{}", job.id)
+        format!("/v2/jobs/{}", job.id)
             .parse()
             .map_err(anyhow::Error::from)?,
     );
     Ok((status, headers, Json(app.present(job))))
 }
 
-async fn receive(app: &App, mut body: Multipart) -> Result<Upload> {
+async fn receive(app: &App, mut body: Multipart, hashes: bool) -> Result<Upload> {
     let staging = tempfile::tempdir_in(app.config.data_dir.join("staging"))?;
-    let mut search = None;
-    let mut uploaded = None;
+    std::fs::create_dir(staging.path().join("masks"))?;
+    std::fs::create_dir(staging.path().join("kernel"))?;
+    let mut request = None;
+    let mut artifacts = BTreeMap::new();
+    let mut filename = "input.hc22000".to_owned();
     while let Some(mut field) = body.next_field().await? {
-        match field.name().context("Multipart field requires a name")? {
-            "metadata" if search.is_none() => {
-                let mut bytes = Vec::new();
-                while let Some(chunk) = field.chunk().await? {
-                    ensure!(
-                        bytes.len() + chunk.len() <= 4096,
-                        "Metadata exceeds 4096 bytes"
-                    );
-                    bytes.extend_from_slice(&chunk);
-                }
-                let mut value: Search = serde_json::from_slice(&bytes)?;
+        let name = field
+            .name()
+            .context("Multipart field requires a name")?
+            .to_owned();
+        if name == "metadata" {
+            ensure!(request.is_none(), "Duplicate metadata field");
+            let mut bytes = Vec::new();
+            while let Some(chunk) = field.chunk().await? {
                 ensure!(
-                    value.runtime_seconds <= 86400,
-                    "Runtime must be 0-86400 seconds (0 is unlimited)"
+                    bytes.len() + chunk.len() <= 256 * 1024,
+                    "Metadata exceeds limit"
                 );
-                pattern::normalize(&mut value)?;
-                search = Some(value);
+                bytes.extend_from_slice(&chunk);
             }
-            "file" if uploaded.is_none() => {
-                uploaded = Some(
-                    write_file(
-                        field,
-                        staging.path(),
-                        u64::from(app.config.max_upload_mib) * 1024 * 1024,
-                    )
-                    .await?,
-                );
+            request = Some(serde_json::from_slice::<Request>(&bytes)?);
+        } else {
+            ensure!(
+                !artifacts.contains_key(&name) && artifacts.len() < 34,
+                "Duplicate or too many artifacts"
+            );
+            let (path, limit) = artifact_target(app, staging.path(), &name)?;
+            if name == "file" {
+                filename = field
+                    .file_name()
+                    .unwrap_or("input.hc22000")
+                    .chars()
+                    .take(256)
+                    .collect();
             }
-            _ => anyhow::bail!("Expected exactly one metadata field and one file field"),
+            artifacts.insert(name, write_file(field, &path, limit).await?);
         }
     }
-    let search = search.context("Missing metadata field")?;
-    let (filename, bytes, digest) = uploaded.context("Missing file field")?;
-    if search.increment {
-        crate::engine::require_increment(&app.config).await?;
+    let request = request.context("Missing metadata field")?;
+    request.search.validate()?;
+    check_artifacts(&request, &artifacts, hashes)?;
+    for child in ["masks", "kernel"] {
+        sync_directory(&staging.path().join(child))?;
     }
-    let gpu_batch = inspect(app, &staging.path().join("input.hc22000")).await?;
     sync_directory(staging.path())?;
     Ok(Upload {
         staging,
-        search,
+        request,
         filename,
-        bytes,
-        digest,
-        gpu_batch,
+        artifacts,
+        mask_ranges: Vec::new(),
     })
+}
+
+fn artifact_target(app: &App, directory: &Path, name: &str) -> Result<(std::path::PathBuf, u64)> {
+    if name == "file" {
+        return Ok((directory.join("input.hc22000"), app.config.max_hash_bytes));
+    }
+    let (purpose, file) = name.split_once(':').context("Unknown multipart field")?;
+    ensure!(crate::search::safe_name(file), "Invalid artifact name");
+    match purpose {
+        "mask" => Ok((
+            directory.join("masks").join(file),
+            app.config.max_mask_bytes,
+        )),
+        "kernel" => Ok((
+            directory.join("kernel").join(file),
+            app.config.max_kernel_bytes,
+        )),
+        _ => anyhow::bail!("Unknown artifact purpose"),
+    }
+}
+
+fn check_artifacts(
+    request: &Request,
+    artifacts: &BTreeMap<String, Artifact>,
+    hashes: bool,
+) -> Result<()> {
+    let mut required = BTreeSet::new();
+    if hashes || artifacts.contains_key("file") {
+        required.insert("file".to_owned());
+    }
+    for source in &request.search.masks {
+        if let MaskSource::File { name } = source {
+            required.insert(format!("mask:{name}"));
+        }
+    }
+    if let Some(name) = &request.execution.kernel_file {
+        required.insert(format!("kernel:{name}"));
+    }
+    ensure!(
+        required == artifacts.keys().cloned().collect(),
+        "Missing or unreferenced artifact"
+    );
+    Ok(())
 }
 
 async fn write_file(
     mut field: axum::extract::multipart::Field<'_>,
-    directory: &Path,
+    path: &Path,
     limit: u64,
-) -> Result<(String, u64, String)> {
-    let filename = field
-        .file_name()
-        .unwrap_or("input.hc22000")
-        .chars()
-        .take(256)
-        .collect();
-    let mut file = tokio::fs::File::create(directory.join("input.hc22000")).await?;
+) -> Result<Artifact> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .await?;
     let mut digest = Sha256::new();
     let mut length = 0_u64;
     while let Some(chunk) = field.chunk().await? {
         length += chunk.len() as u64;
-        ensure!(length <= limit, "HC22000 upload exceeded size limit");
+        ensure!(length <= limit, "Artifact exceeded size limit");
         digest.update(&chunk);
         file.write_all(&chunk).await?;
     }
-    ensure!(length > 0, "HC22000 input is empty");
+    ensure!(length > 0, "Artifact is empty");
     file.sync_all().await?;
-    Ok((filename, length, hex::encode(digest.finalize())))
+    Ok(Artifact {
+        sha256: hex::encode(digest.finalize()),
+        bytes: length,
+    })
 }
 
-async fn inspect(app: &App, input: &Path) -> Result<u32> {
-    let output = process::probe(
-        &app.config.engine,
-        &[
-            "inspect".into(),
-            "--hashes".into(),
-            input.as_os_str().to_owned(),
-        ],
-        Duration::from_secs(15),
-    )
-    .await?;
-    let records: u64 = output
-        .split_whitespace()
-        .find_map(|part| part.strip_prefix("records="))
-        .context("Engine did not report record count")?
-        .parse()?;
-    ensure!(
-        (1..=10000).contains(&records),
-        "Input must contain 1-10000 distinct records"
-    );
-    Ok(app
-        .config
-        .gpu_batch
-        .unwrap_or_else(|| automatic_batch(&output, records)))
-}
-
-fn automatic_batch(inspection: &str, records: u64) -> u32 {
-    let exact = inspection
-        .lines()
-        .find(|line| line.starts_with("line="))
-        .is_some_and(|line| {
-            ["type=2", "key_version=2", "nonce_variants=1"]
-                .iter()
-                .all(|expected| line.split_whitespace().any(|field| field == *expected))
-        });
-    if records == 1 && exact { 262144 } else { 4096 }
-}
-
-fn make_job(upload: &Upload) -> Job {
+fn make_job(upload: &Upload) -> Result<Job> {
+    let input = upload.artifacts.get("file").context("Missing hash input")?;
     let now = now_ms();
-    Job {
+    Ok(Job {
         id: Uuid::new_v4(),
         state: State::Queued,
-        search: upload.search.clone(),
-        gpu_batch: upload.gpu_batch,
+        search: upload.request.search.clone(),
+        mask_ranges: upload.mask_ranges.clone(),
+        execution: upload.request.execution.clone(),
+        pending_settings: None,
+        artifacts: upload.artifacts.clone(),
         filename: upload.filename.clone(),
-        input_sha256: upload.digest.clone(),
-        input_bytes: upload.bytes,
+        input_sha256: input.sha256.clone(),
+        input_bytes: input.bytes,
         created_at_ms: now,
         updated_at_ms: now,
         first_started_at_ms: None,
@@ -236,7 +341,7 @@ fn make_job(upload: &Upload) -> Job {
         error: None,
         resume_available: false,
         resume_reason: None,
-    }
+    })
 }
 
 pub fn sync_directory(path: &Path) -> Result<()> {

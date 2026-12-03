@@ -20,6 +20,7 @@ impl Store {
                 PRIMARY KEY(job, number));
             CREATE TABLE IF NOT EXISTS requests (
                 key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, job TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS library_task (slot INTEGER PRIMARY KEY CHECK(slot=1), document TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sequence (value INTEGER NOT NULL);
             INSERT INTO sequence SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM sequence);")?;
         Ok(Self(Mutex::new(connection)))
@@ -45,6 +46,37 @@ impl Store {
             .map(|id| load(&db, &id?)?.context("Listed job disappeared"))
             .collect::<Result<_>>()?;
         Ok((jobs, u64::from(total)))
+    }
+
+    pub fn requested(&self, key: Uuid) -> Result<Option<Job>> {
+        let db = self.connection()?;
+        let id: Option<String> = db
+            .query_row(
+                "SELECT job FROM requests WHERE key=?1",
+                [key.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        id.map(|id| load(&db, &id)?.context("Idempotency key belongs to a deleted job"))
+            .transpose()
+    }
+
+    pub fn task(&self) -> Result<Option<crate::library::Task>> {
+        let db = self.connection()?;
+        let text: Option<String> = db
+            .query_row("SELECT document FROM library_task WHERE slot=1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        text.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+    }
+
+    pub fn save_task(&self, task: &crate::library::Task) -> Result<()> {
+        self.connection()?.execute(
+            "INSERT OR REPLACE INTO library_task VALUES(1,?1)",
+            [serde_json::to_string(task)?],
+        )?;
+        Ok(())
     }
 
     pub fn replay(&self, key: Uuid, fingerprint: &str) -> Result<Option<Job>> {
@@ -136,13 +168,17 @@ impl Store {
             outcome: State::Running,
             engine_run_at_ms: None,
             error: None,
+            settings: job
+                .pending_settings
+                .take()
+                .unwrap_or_else(|| job.defaults()),
         });
         save(&tx, &job)?;
         tx.commit()?;
         Ok(Some(job))
     }
 
-    pub fn enqueue(&self, id: Uuid) -> Result<Job> {
+    pub fn enqueue(&self, id: Uuid, settings: crate::execution::AttemptSettings) -> Result<Job> {
         let mut db = self.connection()?;
         let tx = db.transaction()?;
         let mut job = load(&tx, &id.to_string())?.context("Job not found")?;
@@ -150,6 +186,7 @@ impl Store {
             return Ok(job);
         }
         ensure!(job.state.resumable(), "Job state cannot be resumed");
+        job.pending_settings = Some(settings);
         job.state = State::Queued;
         job.updated_at_ms = now_ms();
         job.progress.fresh = false;

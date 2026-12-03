@@ -8,6 +8,11 @@ on:
         type: string
 permissions:
   contents: read
+env:
+  WIFI_GPU_ARCHIVE_URL: ${{ vars.WIFI_GPU_ARCHIVE_URL }}
+  WIFI_GPU_ARCHIVE_SHA256: ${{ vars.WIFI_GPU_ARCHIVE_SHA256 }}
+  WIFI_WORDLISTS_ARCHIVE_URL: ${{ vars.WIFI_WORDLISTS_ARCHIVE_URL }}
+  WIFI_WORDLISTS_ARCHIVE_SHA256: ${{ vars.WIFI_WORDLISTS_ARCHIVE_SHA256 }}
 jobs:
   checks:
     uses: ./.github/workflows/ci.yaml # zizmor: ignore[self-repository] -- Reuses the checked-out commit; no moving external action.

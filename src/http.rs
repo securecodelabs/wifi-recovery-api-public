@@ -2,8 +2,9 @@ use crate::{
     app::App,
     engine,
     error::{ApiError, ApiResult},
+    library,
     model::{CONTRACT, Job, State},
-    pattern, upload,
+    upload,
 };
 use axum::{
     Json, Router,
@@ -17,17 +18,22 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub fn router(app: Arc<App>) -> Router {
-    let limit = app.config.max_upload_mib as usize * 1024 * 1024 + 16384;
+    let limit = (app.config.max_hash_bytes
+        + 32 * app.config.max_mask_bytes
+        + app.config.max_kernel_bytes
+        + 512 * 1024) as usize;
     Router::new()
         .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/readyz", get(ready))
-        .route("/v1/system", get(system))
-        .route("/v1/patterns/preview", post(preview))
-        .route("/v1/jobs", get(list).post(upload::submit))
-        .route("/v1/jobs/{id}", get(detail).delete(delete))
-        .route("/v1/jobs/{id}/stop", post(stop))
-        .route("/v1/jobs/{id}/resume", post(resume))
-        .route("/v1/jobs/{id}/result", get(result))
+        .route("/v2/system", get(system))
+        .route("/v2/system/capabilities", get(capabilities))
+        .route("/v2/previews", post(upload::preview))
+        .merge(crate::library_http::routes())
+        .route("/v2/jobs", get(list).post(upload::submit))
+        .route("/v2/jobs/{id}", get(detail).delete(delete))
+        .route("/v2/jobs/{id}/stop", post(stop))
+        .route("/v2/jobs/{id}/resume", post(resume))
+        .route("/v2/jobs/{id}/result", get(result))
         .method_not_allowed_fallback(|| async {
             ApiError(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed".into())
         })
@@ -37,6 +43,12 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 async fn ready(HttpState(app): HttpState<Arc<App>>) -> ApiResult<Json<Value>> {
+    if app.library_gate.is_closed() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Library cleanup failed; restart the API to reconcile".into(),
+        ));
+    }
     if app.shutdown.is_cancelled() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -44,8 +56,8 @@ async fn ready(HttpState(app): HttpState<Arc<App>>) -> ApiResult<Json<Value>> {
         ));
     }
     Ok(Json(
-        json!({"contract":CONTRACT,"version":env!("CARGO_PKG_VERSION"),"engine_version":"0.17.2",
-        "backend":if app.config.cpu { "cpu" } else { "hip" },"hip_device":app.config.hip_device,"ready":true}),
+        json!({"contract":CONTRACT,"version":env!("CARGO_PKG_VERSION"),"engine_version":app.capabilities["version"],
+        "backend":app.config.backend,"ready":true}),
     ))
 }
 
@@ -55,34 +67,17 @@ async fn system(HttpState(app): HttpState<Arc<App>>) -> ApiResult<Json<Value>> {
         .read()
         .map_err(|_| anyhow::anyhow!("Resource cache poisoned"))?;
     Ok(Json(
-        json!({"contract":CONTRACT,"sample_age_ms":crate::model::now_ms().saturating_sub(resources.sampled_at_ms),
+        json!({"contract":CONTRACT,"sample_age_ms":crate::model::now_ms().saturating_sub(resources.sampled_at_ms).to_string(),
         "source":"linux_proc_and_amd_sysfs","resources":*resources}),
     ))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreviewRequest {
-    pattern: String,
-    #[serde(default)]
-    increment: bool,
-    increment_min: Option<u8>,
-    increment_max: Option<u8>,
-}
-
-async fn preview(
-    body: Result<Json<PreviewRequest>, axum::extract::rejection::JsonRejection>,
-) -> ApiResult<Json<pattern::Preview>> {
-    let Json(body) = body.map_err(ApiError::invalid)?;
-    Ok(Json(
-        pattern::preview_range(
-            &body.pattern,
-            body.increment,
-            body.increment_min,
-            body.increment_max,
-        )
-        .map_err(ApiError::invalid)?,
-    ))
+async fn capabilities(HttpState(app): HttpState<Arc<App>>) -> Json<Value> {
+    Json(
+        json!({"contract":CONTRACT,"engine":app.capabilities,"defaults":app.config.defaults(),
+        "upload_limits":{"hash_bytes":app.config.max_hash_bytes.to_string(),"mask_bytes":app.config.max_mask_bytes.to_string(),
+        "kernel_bytes":app.config.max_kernel_bytes.to_string()},"library_changes":"idle_only"}),
+    )
 }
 
 #[derive(Default, Deserialize)]
@@ -104,7 +99,7 @@ async fn list(
     let (jobs, total) = app.store.list(limit, offset)?;
     let jobs: Vec<_> = jobs.into_iter().map(|job| app.present(job)).collect();
     Ok(Json(
-        json!({"jobs":jobs,"total":total,"limit":limit,"offset":offset}),
+        json!({"jobs":jobs,"total":total.to_string(),"limit":limit,"offset":offset}),
     ))
 }
 
@@ -144,19 +139,25 @@ async fn stop(HttpState(app): HttpState<Arc<App>>, JobId(id): JobId) -> ApiResul
     Ok(Json(app.present(job)))
 }
 
-async fn resume(HttpState(app): HttpState<Arc<App>>, JobId(id): JobId) -> ApiResult<Json<Job>> {
-    let _mutation = app.mutation.lock().await;
+async fn resume(
+    HttpState(app): HttpState<Arc<App>>,
+    JobId(id): JobId,
+    body: Result<Json<crate::execution::ResumeOptions>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<Json<Job>> {
+    let Json(options) = body.map_err(ApiError::invalid)?;
+    let _library = library::gate(&app)?;
     let job = get_job(&app, id)?;
-    if job.state == State::Queued {
-        return Ok(Json(app.present(job)));
-    }
     if !job.state.resumable() {
         return Err(ApiError::conflict("Job state cannot be resumed"));
     }
     if !job.attempts.is_empty() {
         engine::checkpoint_ready(&app.directory(job.id)).map_err(ApiError::conflict)?;
     }
-    let job = app.store.enqueue(job.id)?;
+    let settings = crate::resume::validate(&app, &job, options)
+        .await
+        .map_err(ApiError::invalid)?;
+    let _mutation = app.mutation.lock().await;
+    let job = app.store.enqueue(job.id, settings)?;
     app.changed.notify_one();
     Ok(Json(app.present(job)))
 }
@@ -178,13 +179,23 @@ async fn result(HttpState(app): HttpState<Arc<App>>, JobId(id): JobId) -> ApiRes
 }
 
 async fn delete(HttpState(app): HttpState<Arc<App>>, JobId(id): JobId) -> ApiResult<StatusCode> {
-    let _mutation = app.mutation.lock().await;
+    let _library = library::gate(&app)?;
+    let mutation = app.mutation.lock().await;
     let job = get_job(&app, id)?;
     if job.state.active() {
         return Err(ApiError::conflict("Stop the job before deleting it"));
     }
     app.store.delete(job.id)?;
-    std::fs::remove_dir_all(app.directory(job.id)).map_err(anyhow::Error::from)?;
-    upload::sync_directory(&app.config.data_dir.join("jobs"))?;
+    drop(mutation);
+    library::release(&app, job.id, &job.search.wordlist_ids).await?;
+    let cleanup = std::fs::remove_dir_all(app.directory(job.id))
+        .map_err(anyhow::Error::from)
+        .and_then(|()| upload::sync_directory(&app.config.data_dir.join("jobs")));
+    if let Err(error) = cleanup {
+        app.library_gate.close();
+        return Err(error
+            .context("Job cleanup failed; restart the API to reconcile")
+            .into());
+    }
     Ok(StatusCode::NO_CONTENT)
 }

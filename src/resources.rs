@@ -7,10 +7,14 @@ use std::{
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Resources {
+    #[serde(with = "crate::wire::integer")]
     pub sampled_at_ms: u64,
     pub cpu_percent: Option<f64>,
+    #[serde(default, with = "crate::wire::optional")]
     pub memory_total_bytes: Option<u64>,
+    #[serde(default, with = "crate::wire::optional")]
     pub memory_available_bytes: Option<u64>,
+    #[serde(default, with = "crate::wire::optional")]
     pub memory_used_bytes: Option<u64>,
     pub gpus: Vec<Gpu>,
     pub selected_gpu_pci: Option<String>,
@@ -20,8 +24,11 @@ pub struct Resources {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Gpu {
     pub pci: String,
+    #[serde(default, with = "crate::wire::optional")]
     pub utilization_percent: Option<u64>,
+    #[serde(default, with = "crate::wire::optional")]
     pub memory_used_bytes: Option<u64>,
+    #[serde(default, with = "crate::wire::optional")]
     pub memory_total_bytes: Option<u64>,
 }
 

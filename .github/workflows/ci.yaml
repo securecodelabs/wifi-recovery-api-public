@@ -9,6 +9,11 @@ on:
     - cron: '41 4 * * 1'
 permissions:
   contents: read
+env:
+  WIFI_GPU_ARCHIVE_URL: ${{ vars.WIFI_GPU_ARCHIVE_URL }}
+  WIFI_GPU_ARCHIVE_SHA256: ${{ vars.WIFI_GPU_ARCHIVE_SHA256 }}
+  WIFI_WORDLISTS_ARCHIVE_URL: ${{ vars.WIFI_WORDLISTS_ARCHIVE_URL }}
+  WIFI_WORDLISTS_ARCHIVE_SHA256: ${{ vars.WIFI_WORDLISTS_ARCHIVE_SHA256 }}
 concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}

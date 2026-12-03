@@ -9,10 +9,15 @@ fn job() -> Job {
     Job {
         id: Uuid::new_v4(),
         state: State::Queued,
-        gpu_batch: 4096,
+        execution: Default::default(),
+        pending_settings: None,
+        mask_ranges: Vec::new(),
+        artifacts: Default::default(),
         search: Search {
-            pattern: "password".into(),
-            runtime_seconds: 0,
+            masks: vec![wifi_recovery_api::search::MaskSource::Mask {
+                value: "password".into(),
+            }],
+            time_limit_seconds: 0,
             candidate_limit: 0,
             ..Search::default()
         },
@@ -50,7 +55,7 @@ fn queue_order_resume_and_attempt_history_survive_restart() {
             Ok(())
         })
         .unwrap();
-    store.enqueue(first.id).unwrap();
+    store.enqueue(first.id, first.defaults()).unwrap();
     assert_eq!(store.claim().unwrap().unwrap().id, second.id);
     drop(store);
     let store = Store::open(&path).unwrap();

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 — 2026-12-03
+
+- Move to clean HTTP contract v2 with no v1 routes, aliases or storage migration.
+- Support explicit wordlist, mask, append and prepend modes, ordered mask files,
+  custom character sets, bounded repetition, offsets and complete recovery tuning.
+- Add immutable server wordlist versions, Lithuanian preparation and one library
+  mutation at a time while recovery is idle; no dictionary uploads.
+- Use exact decimal-string counters, validate resume checkpoints and retain
+  immutable inputs across attempts. Keep compact status/watch/results and details/JSON.
+- Validate the matched stack on Windows, Linux and RX 9060 XT with real recovery.
+
+See [matched versions, breaking changes and validation](docs/v2-release.md).
+
 ## 0.1.1 — 2026-11-24
 
 - Reject runtime limits above the engine's supported 86400 seconds before accepting a job; zero remains unlimited.
