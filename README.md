@@ -37,7 +37,7 @@ WIFI_TEST_ENGINE=/path/to/wifi-gpu WIFI_TEST_WORDLISTS=/path/to/wifi-wordlists \
 
 Real-engine tests are intentionally separate from ordinary Rust tests and must run with matched local v2 binaries. Engine protocols are checked rather than release numbers. The helper retains its own versioned formats. All fixtures are synthetic.
 
-The separate hardware performance gate runs two 67,108,864-candidate searches through the API and requires at least 650 kH/s sustained: `WIFI_TEST_HIP=1 WIFI_TEST_ENGINE=/path/to/wifi-gpu cargo test --release --test performance -- --ignored --nocapture`. It uses one exact-nonce WPA2 record and a ten-byte uppercase hexadecimal pattern. See [v2 validation](docs/v2-release.md) and [historical v1 validation](docs/validation.md); performance depends on the input, runtime and hardware.
+The separate hardware performance gate runs two 67,108,864-candidate searches through the API and requires at least 650 kH/s sustained: `WIFI_TEST_HIP=1 WIFI_TEST_ENGINE=/path/to/wifi-gpu WIFI_TEST_WORDLISTS=/path/to/wifi-wordlists WIFI_TEST_CATALOG=/path/to/catalog.toml WIFI_TEST_API=/path/to/wifi-recovery-api cargo +1.93.0 test --locked --release --test performance -- --ignored --nocapture`. It uses one exact-nonce WPA2 record and a ten-byte uppercase hexadecimal pattern. See [v2 validation](docs/v2-release.md) and [historical v1 validation](docs/validation.md); performance depends on the input, runtime and hardware.
 
 [Quality requirements](docs/quality.md) describe local security, license and complexity checks. [Dependency notices](THIRD_PARTY_NOTICES.md) are embedded in the executable. Code is licensed under Apache-2.0.
 
