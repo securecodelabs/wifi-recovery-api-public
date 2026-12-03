@@ -14,6 +14,51 @@ async fn accepted(response: reqwest::Response) -> Value {
 }
 
 #[tokio::test]
+#[ignore = "Requires WIFI_TEST_ENGINE; real admission/result record boundaries"]
+async fn accepted_record_counts_have_readable_results_and_excess_is_rejected() {
+    let server = Server::start().await;
+    for count in [10_000, 10_001, 100_000, 100_001] {
+        // Distinct synthetic PMKIDs, one short SSID: even the excessive-record
+        // case fits the independent 8 MiB upload ceiling.
+        let input: String = (0..count)
+            .map(|index| {
+                format!(
+                    "WPA*01*11111111111111111111111111111111*020000{index:06x}*040000000001*74***\n"
+                )
+            })
+            .collect();
+        assert!(input.len() < 8 * 1024 * 1024);
+        let response = server
+            .submit_bytes("wrongpass", 0, 0, None, input.into_bytes())
+            .await;
+        if count == 100_001 {
+            assert_eq!(response.status(), 400);
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("Too many HC22000 records")
+            );
+            continue;
+        }
+        let job = accepted(response).await;
+        let id = job["id"].as_str().unwrap();
+        server.wait(id, &["exhausted"]).await;
+        let result = server.get(&format!("/v2/jobs/{id}/result")).await;
+        assert_eq!(result["engine_result"]["total_records"], count);
+        assert_eq!(result["engine_result"]["recovered"], 0);
+    }
+    assert_eq!(server.get("/v2/jobs").await["total"], "3");
+    assert_eq!(
+        std::fs::read_dir(server.data.path().join("staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
 #[ignore = "Requires WIFI_TEST_ENGINE; checks the required v2 capabilities and incremental admission"]
 async fn v2_capabilities_and_incremental_admission() {
     let server = Server::start().await;

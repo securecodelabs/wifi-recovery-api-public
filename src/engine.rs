@@ -8,7 +8,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{ffi::OsString, io::Read, path::Path, time::Duration};
 
-pub const DOCUMENT_LIMIT: u64 = 32 * 1024 * 1024;
+// Match the engine's HC22000 admission ceiling. Fully recovered results include
+// the uploaded hashes and escaped password/SSID displays for every record.
+pub const MAX_RECORDS: u64 = 100_000;
+pub const RESULT_LIMIT: u64 = 128 * 1024 * 1024;
+const CHECKPOINT_LIMIT: u64 = 32 * 1024 * 1024;
 
 pub async fn ready(config: &Config) -> Result<Value> {
     let value = probe(config, vec!["capabilities".into(), "--json".into()]).await?;
@@ -118,13 +122,13 @@ pub fn arguments(config: &Config, job: &Job, dir: &Path) -> Vec<OsString> {
 pub fn document(path: &Path) -> Result<Value> {
     let file = std::fs::File::open(path)?;
     ensure!(
-        file.metadata()?.len() <= DOCUMENT_LIMIT,
+        file.metadata()?.len() <= RESULT_LIMIT,
         "Engine document exceeded limit"
     );
     let mut bytes = Vec::new();
-    file.take(DOCUMENT_LIMIT + 1).read_to_end(&mut bytes)?;
+    file.take(RESULT_LIMIT + 1).read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() as u64 <= DOCUMENT_LIMIT,
+        bytes.len() as u64 <= RESULT_LIMIT,
         "Engine document exceeded limit"
     );
     Ok(serde_json::from_slice(&bytes)?)
@@ -173,7 +177,7 @@ pub fn checkpoint_ready(dir: &Path) -> Result<()> {
     let path = dir.join("checkpoint");
     let size = std::fs::metadata(&path)?.len();
     ensure!(
-        (1..=DOCUMENT_LIMIT).contains(&size),
+        (1..=CHECKPOINT_LIMIT).contains(&size),
         "Checkpoint is missing or oversized"
     );
     let text = std::fs::read_to_string(path)?;
@@ -239,7 +243,10 @@ pub fn validate_result(value: &Value) -> Result<()> {
         .as_array()
         .context("Missing verified matches")?;
     ensure!(
-        total > 0 && total <= 10000 && recovered <= total && recovered == matches.len() as u64,
+        total > 0
+            && total <= MAX_RECORDS
+            && recovered <= total
+            && recovered == matches.len() as u64,
         "Invalid result counts"
     );
     for item in matches {
