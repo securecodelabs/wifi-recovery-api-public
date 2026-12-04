@@ -66,6 +66,46 @@ pub async fn probe(
     timeout: Duration,
     lock: &Path,
 ) -> Result<String> {
+    probe_cancellable(engine, args, timeout, lock, None).await
+}
+
+pub async fn probe_cancellable(
+    engine: &Path,
+    args: &[OsString],
+    timeout: Duration,
+    lock: &Path,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<String> {
+    let output = probe_output(engine, args, timeout, lock, 32 * 1024 * 1024, cancel).await?;
+    ensure!(
+        output.status.success(),
+        "Executable rejected request: {}",
+        String::from_utf8_lossy(if output.stderr.is_empty() {
+            &output.stdout
+        } else {
+            &output.stderr
+        })
+        .chars()
+        .take(8192)
+        .collect::<String>()
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+pub struct Output {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+pub async fn probe_output(
+    engine: &Path,
+    args: &[OsString],
+    timeout: Duration,
+    lock: &Path,
+    capacity: usize,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Output> {
     let mut child = Command::new(std::env::current_exe()?)
         .arg("__engine-guard")
         .arg(lock)
@@ -80,26 +120,31 @@ pub async fn probe(
     let stdout = child.stdout.take().context("Missing probe stdout")?;
     let stderr = child.stderr.take().context("Missing probe stderr")?;
     let operation = async {
-        let (stdout, stderr, status) = tokio::try_join!(
-            bounded(stdout, 32 * 1024 * 1024),
+        let (stdout, stderr, status) = tokio::join!(
+            bounded(stdout, capacity),
             bounded(stderr, 64 * 1024),
-            async { Ok::<_, anyhow::Error>(child.wait().await?) }
-        )?;
-        ensure!(
-            status.success(),
-            "Executable rejected request: {}",
-            String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr })
-                .chars()
-                .take(8192)
-                .collect::<String>()
+            child.wait()
         );
-        Ok(String::from_utf8(stdout)?)
+        Ok(Output {
+            status: status?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
     };
-    let result = tokio::time::timeout(timeout, operation).await;
+    let cancellation = async {
+        match cancel {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let result = tokio::select! {
+        result = tokio::time::timeout(timeout, operation) => result.context("Validation timed out").and_then(|value| value),
+        () = cancellation => Err(anyhow::anyhow!("Validation cancelled")),
+    };
     drop(parent);
     // Keep ownership until the guardian has reaped its child, also on timeout/output errors.
     child.wait().await?;
-    result.context("Validation timed out")?
+    result
 }
 
 pub async fn stop(child: &mut Child) -> Result<std::process::ExitStatus> {

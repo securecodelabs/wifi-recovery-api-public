@@ -11,6 +11,8 @@ pub struct Request {
     pub search: Search,
     #[serde(default)]
     pub execution: Execution,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion: Option<crate::capture::Options>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -114,6 +116,8 @@ pub struct Job {
     pub pending_settings: Option<AttemptSettings>,
     pub artifacts: std::collections::BTreeMap<String, Artifact>,
     pub filename: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion: Option<crate::capture::Summary>,
     pub input_sha256: String,
     #[serde(with = "crate::wire::integer")]
     pub input_bytes: u64,

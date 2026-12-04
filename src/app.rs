@@ -27,6 +27,7 @@ pub struct App {
     pub shutdown: CancellationToken,
     pub resources: RwLock<Resources>,
     pub capabilities: serde_json::Value,
+    pub converter_version: String,
     pub library_gate: Arc<Semaphore>,
     pub library_cancel: Mutex<Option<(Uuid, CancellationToken)>>,
     _ownership: File,
@@ -41,18 +42,20 @@ impl App {
         process::wait_guard(&config.data_dir.join("probe.lock")).await?;
         initialize_storage(&config.data_dir)?;
         let capabilities = engine::ready(&config).await?;
+        let converter_version = crate::capture::version(&config).await?;
         let store = Store::open(&config.data_dir.join("jobs.sqlite3"))?;
         store.interrupt_unfinished()?;
         reconcile(&config.data_dir, &store)?;
         let app = Arc::new(Self {
+            shutdown: config.shutdown.clone(),
             config,
             store,
             mutation: Mutex::new(()),
             uploads: Semaphore::new(4),
             changed: Notify::new(),
-            shutdown: CancellationToken::new(),
             resources: RwLock::new(Resources::default()),
             capabilities,
+            converter_version,
             library_gate: Arc::new(Semaphore::new(1)),
             library_cancel: Mutex::new(None),
             _ownership: ownership,
@@ -71,6 +74,11 @@ impl App {
 
     pub fn directory(&self, id: Uuid) -> PathBuf {
         self.config.data_dir.join("jobs").join(id.to_string())
+    }
+
+    pub async fn shut_down(&self) {
+        let _mutation = self.mutation.lock().await;
+        self.shutdown.cancel();
     }
 
     pub fn present(&self, mut job: Job) -> Job {

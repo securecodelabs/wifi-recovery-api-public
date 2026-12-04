@@ -1,4 +1,4 @@
-# Coordinated v2 release — 2026-12-03
+# Coordinated v2 release — 2026-12-04
 
 Use this matched set for the v2 service and CLI:
 
@@ -7,14 +7,49 @@ Use this matched set for the v2 service and CLI:
 | [wifi-gpu-public](https://github.com/securecodelabs/wifi-gpu-public/releases/tag/v0.18.0) | 0.18.0 |
 | [wifi-wordlists-public](https://github.com/securecodelabs/wifi-wordlists-public/releases/tag/v0.8.1) | 0.8.1 |
 | [wifi-cap2hashcat-public](https://github.com/securecodelabs/wifi-cap2hashcat-public/releases/tag/v0.4.0) | 0.4.0 |
-| [wifi-recovery-api-public](https://github.com/securecodelabs/wifi-recovery-api-public/releases/tag/v0.2.1) | 0.2.1 |
-| [wifi-recovery-client-public](https://github.com/securecodelabs/wifi-recovery-client-public/releases/tag/v0.3.1) | 0.3.1 |
-| [wifi-recovery-deploy-public](https://github.com/securecodelabs/wifi-recovery-deploy-public/releases/tag/v0.1.2) | 0.1.2 |
+| [wifi-recovery-api-public](https://github.com/securecodelabs/wifi-recovery-api-public/releases/tag/v0.3.0) | 0.3.0 |
+| [wifi-recovery-client-public](https://github.com/securecodelabs/wifi-recovery-client-public/releases/tag/v0.4.0) | 0.4.0 |
+| [wifi-recovery-deploy-public](https://github.com/securecodelabs/wifi-recovery-deploy-public/releases/tag/v0.2.0) | 0.2.0 |
 
 The engine, API and client use protocol/checkpoint v2. The helper's catalog,
 library and preparation formats have their own versions. Old command aliases,
 v1 HTTP routes, v1 checkpoints and v1 job storage are not supported. Start the
 API with fresh storage; keep old data separately for historical results or rollback.
+
+## Direct capture upload
+
+API 0.3.0 and client 0.4.0 accept PCAPNG, PCAP and HC22000 through the same
+submit/preview commands. Deployment 0.2.0 installs the checksum-pinned converter
+0.4.0 and validates a synthetic capture before activation. Existing v2 job data
+remains usable; no storage migration is needed. The client preview flag is now
+`--input FILE`; the former `--hashes` flag has no alias. The standalone engine
+continues using `--hashes`.
+
+```powershell
+& $client preview --input '.\capture.pcapng' --mode append --wordlist-id $wordlistId --mask '?d{0,4}'
+$requestId = [guid]::NewGuid().ToString()
+$job = & $client --json submit '.\capture.pcapng' --request-id $requestId --mode append --wordlist-id $wordlistId --mask '?d{0,4}' | ConvertFrom-Json
+& $client watch $job.id
+& $client result $job.id
+```
+
+Optional `--bssid MAC` selects an AP. `--ssid TEXT` or `--ssid-hex HEX` overrides
+that AP's SSID; either requires BSSID and 1�32 bytes. Text is UTF-8. These options
+require capture input. No filter converts all eligible records. Conversion
+supports the converter's RSN-PSK EAPOL subset; direct HC22000 retains the engine's
+broader PMKID/EAPOL/FT support.
+
+Captures default to 64 MiB (operator ceiling 256 MiB); direct/generated HC22000
+remains capped at 8 MiB and 100,000 unique records. Lower operator limits apply.
+Upload and conversion each have a separate 60-second deadline. Recovery budgets
+start later and do not limit conversion. Preview shows candidates and a compact
+conversion summary; `--details`/`--json` preserve complete normalized metadata.
+
+Only generated HC22000 is retained for recovery/resume. Original upload checksum,
+size and display filename remain job metadata; raw captures/reports are temporary.
+Keep the local capture. Repeat an uncertain submission with the same request ID,
+bytes and options; submissions are not automatically retried. Captures that yield
+the same hashes still have distinct upload identity.
 
 ## Record-limit and deployment preflight patch
 

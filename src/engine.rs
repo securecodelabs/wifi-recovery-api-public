@@ -40,11 +40,12 @@ pub async fn ready(config: &Config) -> Result<Value> {
 }
 
 pub async fn probe(config: &Config, args: Vec<OsString>) -> Result<Value> {
-    let text = process::probe(
+    let text = process::probe_cancellable(
         &config.engine,
         &args,
         Duration::from_secs(3600),
         &config.data_dir.join("probe.lock"),
+        Some(&config.shutdown),
     )
     .await?;
     let value: Value = serde_json::from_str(&text)?;

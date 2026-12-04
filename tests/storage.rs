@@ -7,6 +7,7 @@ use wifi_recovery_api::{
 
 fn job() -> Job {
     Job {
+        conversion: None,
         id: Uuid::new_v4(),
         state: State::Queued,
         execution: Default::default(),

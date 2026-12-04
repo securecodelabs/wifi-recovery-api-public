@@ -184,6 +184,9 @@ fn launch(data: &std::path::Path, address: &str) -> Child {
             "16",
         ]);
     }
+    command.arg("--converter").arg(
+        std::env::var_os("WIFI_TEST_CONVERTER").expect("Set WIFI_TEST_CONVERTER to the converter"),
+    );
     command.arg("--wordlists").arg(
         std::env::var_os("WIFI_TEST_WORDLISTS").expect("Set WIFI_TEST_WORDLISTS to the helper"),
     );
@@ -207,9 +210,12 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
         // Guardian cleanup can take a batch plus its bounded stop grace period.
-        let path = self.data.path().join("engine.lock");
         let deadline = Instant::now() + Duration::from_secs(20);
-        while wifi_recovery_api::process::lock(&path).is_err() && Instant::now() < deadline {
+        while ["engine.lock", "probe.lock", "library.lock"]
+            .iter()
+            .any(|name| wifi_recovery_api::process::lock(&self.data.path().join(name)).is_err())
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
