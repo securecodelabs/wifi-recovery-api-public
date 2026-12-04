@@ -1,10 +1,10 @@
 # WiFi recovery API
 
-Version **0.3.0**. See the [matched v2 releases, examples and upgrade procedure](docs/v2-release.md).
+Version **0.3.1**. See the [matched v2 releases, examples and upgrade procedure](docs/v2-release.md).
 
 A Rust/Axum service for explicit wordlist, mask, append and prepend recovery. It accepts PCAPNG, PCAP or HC22000 plus bounded mask/kernel artifacts, runs a durable recovery FIFO, and manages immutable server wordlists through the existing helper. One library change runs only while recovery is idle.
 
-This source implements clean v2. Use a matched v2 engine/client and a **fresh data directory**. Old data stays separate; there are no v1 aliases or migrations. The product remains one executable. The engine, capture converter, helper, helper catalog and GPU runtime are separate prerequisites.
+This source implements clean v2. Use a matched v2 engine/client. Existing v2 data stays in place; a first upgrade from v1 requires a **fresh data directory**. V1 data stays separate; there are no v1 aliases or migrations. The product remains one executable. The engine, capture converter, helper, helper catalog and GPU runtime are separate prerequisites.
 
 ```sh
 wifi-recovery-api --listen 127.0.0.1:8080 --data-dir ./data-v2 \

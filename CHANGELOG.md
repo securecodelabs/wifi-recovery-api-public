@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.3.0 � 2026-12-04
+## 0.3.1 — 2026-12-04
+
+- Treat invalid generated HC22000 as a converter/service failure and hide temporary server paths. Keep invalid search masks and direct HC22000 as caller errors.
+- Add malformed-converter-output and sanitized validation regressions.
+
+## 0.3.0 — 2026-12-04
 
 - Accept raw PCAPNG/PCAP captures with explicit BSSID/SSID conversion options and compact conversion summaries.
 - Keep source identity separate from retained HC22000, preserve explicit retries and existing v2 jobs.

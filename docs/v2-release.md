@@ -7,14 +7,16 @@ Use this matched set for the v2 service and CLI:
 | [wifi-gpu-public](https://github.com/securecodelabs/wifi-gpu-public/releases/tag/v0.18.0) | 0.18.0 |
 | [wifi-wordlists-public](https://github.com/securecodelabs/wifi-wordlists-public/releases/tag/v0.8.1) | 0.8.1 |
 | [wifi-cap2hashcat-public](https://github.com/securecodelabs/wifi-cap2hashcat-public/releases/tag/v0.4.0) | 0.4.0 |
-| [wifi-recovery-api-public](https://github.com/securecodelabs/wifi-recovery-api-public/releases/tag/v0.3.0) | 0.3.0 |
+| [wifi-recovery-api-public](https://github.com/securecodelabs/wifi-recovery-api-public/releases/tag/v0.3.1) | 0.3.1 |
 | [wifi-recovery-client-public](https://github.com/securecodelabs/wifi-recovery-client-public/releases/tag/v0.4.0) | 0.4.0 |
-| [wifi-recovery-deploy-public](https://github.com/securecodelabs/wifi-recovery-deploy-public/releases/tag/v0.2.0) | 0.2.0 |
+| [wifi-recovery-deploy-public](https://github.com/securecodelabs/wifi-recovery-deploy-public/releases/tag/v0.2.1) | 0.2.1 |
 
 The engine, API and client use protocol/checkpoint v2. The helper's catalog,
 library and preparation formats have their own versions. Old command aliases,
-v1 HTTP routes, v1 checkpoints and v1 job storage are not supported. Start the
-API with fresh storage; keep old data separately for historical results or rollback.
+v1 HTTP routes, v1 checkpoints and v1 job storage are not supported. For a first upgrade from v1, start the
+API with fresh storage and keep v1 data separately. Existing v2 data remains usable.
+
+API 0.3.1 sanitizes validation errors and treats malformed converter output as a service failure; deployment 0.2.1 pins that correction.
 
 ## Direct capture upload
 
@@ -34,7 +36,7 @@ $job = & $client --json submit '.\capture.pcapng' --request-id $requestId --mode
 ```
 
 Optional `--bssid MAC` selects an AP. `--ssid TEXT` or `--ssid-hex HEX` overrides
-that AP's SSID; either requires BSSID and 1–32 bytes. Text is UTF-8. These options
+that AP's SSID; either requires BSSID and 1â€“32 bytes. Text is UTF-8. These options
 require capture input. No filter converts all eligible records. Conversion
 supports the converter's RSN-PSK EAPOL subset; direct HC22000 retains the engine's
 broader PMKID/EAPOL/FT support.
