@@ -143,6 +143,23 @@ queued; the engine independently verifies saved password matches.
 
 Operations are tagged by `action`: download/unpack with `catalog_id`; register with `catalog_id`, relative listed `file`, `format`; prepare with `catalog_id`, explicit `case` array, `transliteration` (original/ascii/both), optional `max_word_bytes`; delete with `wordlist_id`. Preparation returns an already registered version. Catalog URLs, archive limits, checksums and licenses are controlled on the server. `--max-wordlist-bytes` bounds each registered/prepared version. Catalog download/extraction limits and a free-disk reserve also apply.
 
+preparation options: `leet` is a boolean (default false) and
+`substitutions` is an array of strings (default empty). `leet: true` cannot be
+combined with a nonempty array. Null/wrong types and unknown fields are rejected.
+The preset maps `a/A=4`, `e/E=3`, `i/I=1`, `o/O=0`, `s/S=5`, `t/T=7`.
+Custom mappings are case-sensitive, exactly one ASCII letter, `=`, and one
+printable ASCII character, including space. There are at most 52 unique source
+letters; identity/malformed/duplicate mappings fail before a task starts.
+
+The matched helper applies substitutions after casing/transliteration, keeps
+original words and adds one combined variant. Replacements are simultaneous;
+no per-position or mapping-subset expansion occurs. Resolved sorted mappings
+are retained in `result.manifest.provenance.options.substitutions`. Preset and
+equivalent custom mappings share an ID; absent mappings preserve existing IDs.
+These are preparation options, not recovery search fields. Existing wordlist
+IDs and normal wordlist/append/prepend requests remain unchanged. An older
+helper cannot perform these options; use the tested matched helper build.
+
 One library change is allowed only with recovery idle and worker ownership resolved. It rejects new admissions/resumes, previews, library reads and deletions releasing references as busy. Status/results and task status/cancel remain responsive. No library queue, task history or automatic retries. Latest task states: running, completed, cancelled, failed, interrupted. Restart marks unfinished tasks interrupted. Completed versions/resumable downloads survive; incomplete preparation/import/extraction staging is removed under the helper lock. Ctrl+C on client watch only detaches.
 
 Errors: `{"error":{"code":HTTP_STATUS,"message":"..."}}`. Validation 400; absent resources 404; busy/state/idempotency conflicts 409; upload timeout 408; capacity limits 429; unexpected failures 500. The service has no authentication; bind only where access is controlled.

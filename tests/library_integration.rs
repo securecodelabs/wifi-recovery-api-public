@@ -1,15 +1,22 @@
 pub mod support;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use support::{INPUT, Server};
 use uuid::Uuid;
 
 const WORDS: &str = "wrong-password\nsynthetic-test-password\n";
+const DICTIONARY: &str = "1\npomidoras\n";
+const AFFIX: &str = "SET UTF-8\n";
+const LICENSE: &str = "CC0 synthetic fixture\n";
 
 async fn fixture() -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let routes = axum::Router::new()
+        .route("/lt.dic", axum::routing::get(|| async { DICTIONARY }))
+        .route("/lt.aff", axum::routing::get(|| async { AFFIX }))
+        .route("/COPYING", axum::routing::get(|| async { LICENSE }))
         .route(
             "/words",
             axum::routing::get(|| async {
@@ -33,7 +40,95 @@ async fn fixture() -> (String, tokio::task::JoinHandle<()>) {
             "\n[[wordlists]]\nid = '{id}'\nname = 'Synthetic words'\ncategory = 'Test'\ndescription = 'Synthetic fixture'\nsource_page = 'http://127.0.0.1:{port}/'\nurl = 'http://127.0.0.1:{port}/{id}'\nfilename = '{id}.txt'\nformat = 'plain'\nlicense = 'CC0 synthetic'\nmax_download_bytes = 1048576\nmax_unpacked_bytes = 1048576\n"
         );
     }
+    catalog += &format!(
+        "\n[[wordlists]]\nid='lt'\nname='Synthetic dictionary'\ncategory='Test'\ndescription='Synthetic fixture'\nsource_page='http://127.0.0.1:{port}/'\nurl='http://127.0.0.1:{port}/lt.dic'\nfilename='lt.dic'\nformat='plain'\nlicense='CC0'\nmax_download_bytes=1048576\nmax_unpacked_bytes=1048576\nsha256='{}'\n[wordlists.dictionary]\nrevision='{}'\naff_url='http://127.0.0.1:{port}/lt.aff'\naff_sha256='{}'\nlicense_url='http://127.0.0.1:{port}/COPYING'\nlicense_sha256='{}'\n",
+        hex::encode(Sha256::digest(DICTIONARY)),
+        "1".repeat(40),
+        hex::encode(Sha256::digest(AFFIX)),
+        hex::encode(Sha256::digest(LICENSE))
+    );
     (catalog, task)
+}
+
+#[tokio::test]
+#[ignore = "Requires the matched API, engine and substitution-capable wordlists helper"]
+async fn prepared_substitutions_survive_restart_and_invalid_options_start_no_task() {
+    let (catalog, source) = fixture().await;
+    let mut server = Server::configured(Some(&catalog)).await;
+    complete(&server, json!({"action":"download","catalog_id":"lt"})).await;
+    let base =
+        json!({"action":"prepare","catalog_id":"lt","case":["original"],"transliteration":"ascii"});
+    let mut operation = base.clone();
+    operation["leet"] = true.into();
+    let prepared = complete(&server, operation.clone()).await;
+    let id = prepared["result"]["manifest"]["id"].as_str().unwrap();
+    let words = server
+        .data
+        .path()
+        .join("wordlists/versions")
+        .join(id)
+        .join("words.txt");
+    assert_eq!(
+        std::fs::read_to_string(words).unwrap(),
+        "pomidoras\np0m1d0r45\n"
+    );
+    assert_eq!(
+        prepared["result"]["manifest"]["provenance"]["options"]["substitutions"],
+        json!([
+            "A=4", "E=3", "I=1", "O=0", "S=5", "T=7", "a=4", "e=3", "i=1", "o=0", "s=5", "t=7"
+        ])
+    );
+    for fields in [
+        json!({"leet":true,"substitutions":["o=0"]}),
+        json!({"substitutions":["o=0","o=9"]}),
+        json!({"substitutions":["ą=a"]}),
+    ] {
+        let mut bad = base.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let response = server
+            .http
+            .post(format!("{}/v2/library/tasks", server.url))
+            .json(&bad)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+        assert_eq!(server.get("/v2/library/task").await["id"], prepared["id"]);
+    }
+    operation["leet"] = false.into();
+    operation["substitutions"] = json!(["o=0", "a=4"]);
+    let custom = complete(&server, operation).await;
+    assert_ne!(custom["result"]["manifest"]["id"], id);
+    server.restart().await;
+    assert_eq!(
+        server.get("/v2/library/task").await["operation"]["substitutions"],
+        json!(["o=0", "a=4"])
+    );
+    assert_eq!(
+        server.get(&format!("/v2/library/wordlists/{id}")).await["manifest"],
+        prepared["result"]["manifest"]
+    );
+    let mut old = complete(&server, base).await;
+    old["operation"].as_object_mut().unwrap().remove("leet");
+    old["operation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("substitutions");
+    rusqlite::Connection::open(server.data.path().join("jobs.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE library_task SET document=?1 WHERE slot=1",
+            [old.to_string()],
+        )
+        .unwrap();
+    server.restart().await;
+    assert_eq!(
+        server.get("/v2/library/task").await["operation"]["leet"],
+        false
+    );
+    source.abort();
 }
 
 async fn begin(server: &Server, operation: Value) -> Value {
