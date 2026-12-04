@@ -35,6 +35,10 @@ pub enum Operation {
         case: Vec<String>,
         transliteration: String,
         max_word_bytes: Option<u32>,
+        #[serde(default)]
+        leet: bool,
+        #[serde(default)]
+        substitutions: Vec<String>,
     },
     Delete {
         wordlist_id: String,
@@ -334,35 +338,17 @@ impl Operation {
                 case,
                 transliteration,
                 max_word_bytes,
-            } => {
-                ensure!(
-                    !case.is_empty()
-                        && case.len() <= 4
-                        && case.iter().all(|c| matches!(
-                            c.as_str(),
-                            "original" | "lower" | "capitalize" | "upper"
-                        )),
-                    "Select explicit case variants"
-                );
-                ensure!(
-                    matches!(transliteration.as_str(), "original" | "ascii" | "both"),
-                    "Invalid transliteration"
-                );
-                args.extend([
-                    "prepare".into(),
-                    "--id".into(),
-                    catalog_id.into(),
-                    "--case".into(),
-                    case.join(",").into(),
-                    "--transliteration".into(),
-                    transliteration.into(),
-                    "--max-output-bytes".into(),
-                    config.max_wordlist_bytes.to_string().into(),
-                ]);
-                if let Some(max) = max_word_bytes {
-                    args.extend(["--max-word-bytes".into(), max.to_string().into()]);
-                }
-            }
+                leet,
+                substitutions,
+            } => args.extend(prepare_arguments(
+                catalog_id,
+                case,
+                transliteration,
+                *max_word_bytes,
+                config.max_wordlist_bytes,
+                *leet,
+                substitutions,
+            )?),
             Self::Delete { wordlist_id } => {
                 ensure!(
                     crate::search::wordlist_id(wordlist_id),
@@ -379,4 +365,77 @@ impl Operation {
         }
         Ok(args)
     }
+}
+
+fn prepare_arguments(
+    catalog_id: &str,
+    case: &[String],
+    transliteration: &str,
+    max_word_bytes: Option<u32>,
+    max_output_bytes: u64,
+    leet: bool,
+    substitutions: &[String],
+) -> Result<Vec<OsString>> {
+    ensure!(
+        !case.is_empty()
+            && case.len() <= 4
+            && case
+                .iter()
+                .all(|c| matches!(c.as_str(), "original" | "lower" | "capitalize" | "upper")),
+        "Select explicit case variants"
+    );
+    ensure!(
+        matches!(transliteration, "original" | "ascii" | "both"),
+        "Invalid transliteration"
+    );
+    validate_substitutions(leet, substitutions)?;
+    let mut args = vec![
+        "prepare".into(),
+        "--id".into(),
+        catalog_id.into(),
+        "--case".into(),
+        case.join(",").into(),
+        "--transliteration".into(),
+        transliteration.into(),
+        "--max-output-bytes".into(),
+        max_output_bytes.to_string().into(),
+    ];
+    if let Some(max) = max_word_bytes {
+        args.extend(["--max-word-bytes".into(), max.to_string().into()]);
+    }
+    if leet {
+        args.push("--leet".into());
+    }
+    for mapping in substitutions {
+        args.extend(["--substitute".into(), mapping.into()]);
+    }
+    Ok(args)
+}
+
+fn validate_substitutions(leet: bool, substitutions: &[String]) -> Result<()> {
+    ensure!(
+        !leet || substitutions.is_empty(),
+        "Use either leet or substitutions, not both"
+    );
+    ensure!(
+        substitutions.len() <= 52,
+        "At most 52 substitutions are allowed"
+    );
+    let mut seen = [false; 128];
+    for mapping in substitutions {
+        let bytes = mapping.as_bytes();
+        ensure!(
+            bytes.len() == 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b'='
+                && (b' '..=b'~').contains(&bytes[2]),
+            "Substitution must be an ASCII letter, =, and one printable ASCII character"
+        );
+        ensure!(bytes[0] != bytes[2], "Substitution must change its letter");
+        ensure!(
+            !std::mem::replace(&mut seen[usize::from(bytes[0])], true),
+            "Substitution source letters must be unique"
+        );
+    }
+    Ok(())
 }

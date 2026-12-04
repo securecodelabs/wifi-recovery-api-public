@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 — 2026-12-04
+
+- Prepare dictionaries with an explicit `leet` preset or custom `substitutions`, retaining originals and one combined variant through the matched helper.
+- Reject conflicting/invalid mappings before starting a task; preserve saved v2 operations without the new fields.
+
 ## 0.3.1 — 2026-12-04
 
 - Treat invalid generated HC22000 as a converter/service failure and hide temporary server paths. Keep invalid search masks and direct HC22000 as caller errors.
