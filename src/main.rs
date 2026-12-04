@@ -31,9 +31,9 @@ async fn main() -> Result<()> {
             .into_future(),
     );
     tokio::select! {
-        result = &mut worker => { app.shutdown.cancel(); finish_server(&mut server).await?; result??; }
-        result = &mut server => { app.shutdown.cancel(); worker.await??; result??; }
-        _ = shutdown_signal() => { app.shutdown.cancel(); worker.await??; finish_server(&mut server).await?; }
+        result = &mut worker => { app.shut_down().await; finish_server(&mut server).await?; result??; }
+        result = &mut server => { app.shut_down().await; worker.await??; result??; }
+        _ = shutdown_signal() => { app.shut_down().await; worker.await??; finish_server(&mut server).await?; }
     }
     // Let the active helper finish cancellation before dropping the runtime.
     let _library = tokio::time::timeout(

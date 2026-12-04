@@ -18,7 +18,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub fn router(app: Arc<App>) -> Router {
-    let limit = (app.config.max_hash_bytes
+    let limit = (app.config.max_hash_bytes.max(app.config.max_capture_bytes)
         + 32 * app.config.max_mask_bytes
         + app.config.max_kernel_bytes
         + 512 * 1024) as usize;
@@ -57,7 +57,7 @@ async fn ready(HttpState(app): HttpState<Arc<App>>) -> ApiResult<Json<Value>> {
     }
     Ok(Json(
         json!({"contract":CONTRACT,"version":env!("CARGO_PKG_VERSION"),"engine_version":app.capabilities["version"],
-        "backend":app.config.backend,"ready":true}),
+        "backend":app.config.backend,"converter_version":app.converter_version,"ready":true}),
     ))
 }
 
@@ -75,7 +75,9 @@ async fn system(HttpState(app): HttpState<Arc<App>>) -> ApiResult<Json<Value>> {
 async fn capabilities(HttpState(app): HttpState<Arc<App>>) -> Json<Value> {
     Json(
         json!({"contract":CONTRACT,"engine":app.capabilities,"defaults":app.config.defaults(),
-        "upload_limits":{"hash_bytes":app.config.max_hash_bytes.to_string(),"mask_bytes":app.config.max_mask_bytes.to_string(),
+        "conversion":{"formats":["pcap","pcapng"],"converter_version":app.converter_version,"pairing_window_ms":"5000"},
+        "input_formats":["hc22000","pcap","pcapng"],
+        "upload_limits":{"hash_bytes":app.config.max_hash_bytes.to_string(),"capture_bytes":app.config.max_capture_bytes.to_string(),"mask_bytes":app.config.max_mask_bytes.to_string(),
         "kernel_bytes":app.config.max_kernel_bytes.to_string()},"library_changes":"idle_only"}),
     )
 }

@@ -10,7 +10,7 @@ V2 requires matched engine/client protocols and fresh storage. There are no v1 r
 {"search":{"mode":"append","wordlist_ids":["<64 lowercase hex characters>"],"masks":[{"kind":"mask","value":"?d?d?d?d"}],"increment":true,"increment_min":0,"increment_max":4,"candidate_offset":"0","candidate_limit":"0","time_limit_seconds":"172800"},"execution":{"backend":"cpu","cpu_threads":2,"batch_size":16}}
 ```
 
-Search/execution objects reject unknown fields. `mode` is required: wordlist, mask, append or prepend. Sources must agree with the mode. There is no implicit case conversion, transliteration or digit suffix.
+Search/execution/conversion objects reject unknown fields. `mode` is required: wordlist, mask, append or prepend. Sources must agree with the mode. There is no implicit case conversion, transliteration or digit suffix.
 
 | Engine/client option | Request field or remote equivalent |
 | --- | --- |
@@ -28,7 +28,8 @@ Search/execution objects reject unknown fields. `mode` is required: wordlist, ma
 | `--kernel-file` | `execution.kernel_file`: logical name, multipart `kernel:name` |
 | `--allow-software-vulkan` | `execution.allow_software_vulkan` |
 | `--progress-interval` | `execution.progress_interval_seconds` |
-| `--hashes` | Multipart `file`; required for submission, optional for preview |
+| Client `submit FILE`, preview `--input FILE` | Multipart `file`: PCAPNG, PCAP or HC22000; required for submission, optional for preview |
+| `--bssid`, `--ssid`, `--ssid-hex` | Optional `conversion`: canonical `bssid` and `ssid_hex` (UTF-8 text is encoded by the client) |
 | `--checkpoint-file`, `--resume-from` | Server-managed checkpoint; client `resume JOB_ID` |
 | `--results-file` | Server-managed result; client `result JOB_ID --results-file PATH` exports it locally |
 | `--progress-json` | Server consumes events; client `watch JOB_ID --json` polls snapshots |
@@ -62,11 +63,48 @@ The independent upload byte limit still applies. Results are bounded at **128 Mi
 in the API and client to accommodate verified matches and escaped byte displays;
 checkpoints and ordinary client responses retain their 32 MiB bounds.
 
-Metadata: 256 KiB. Defaults: HC22000 8 MiB, each mask/kernel 1 MiB; maximum 32 mask files and one kernel. Logical names contain ASCII letters, digits, dot, underscore or hyphen, never paths. Missing, duplicate and unreferenced parts fail. Original filenames are display metadata. Wordlists are never uploaded. Upload deadline is 60 seconds with four receiving slots. Library-dependent validation is serialized; guarded scans have a one-hour deadline. Client preview/submission/resume permits two hours. Large-list loading/restoration during recovery reports stages and can be stopped.
+Metadata: 256 KiB. Defaults: capture 64 MiB (operator maximum 256 MiB), HC22000 8 MiB, each mask/kernel 1 MiB; maximum 32 mask files and one kernel. Logical names contain ASCII letters, digits, dot, underscore or hyphen, never paths. Missing, duplicate and unreferenced parts fail. Original filenames are display metadata. Wordlists are never uploaded. Upload deadline is 60 seconds with four receiving slots. Library-dependent validation is serialized; guarded scans have a one-hour deadline. Client preview/submission/resume permits two hours. Large-list loading/restoration during recovery reports stages and can be stopped.
 
-Optional UUID `Idempotency-Key` binds normalized search, frozen execution and artifact names/hashes/sizes. An identical accepted retry returns HTTP 200 and the original job even while busy; new work returns 201 with Location. Changed content or a deleted binding returns 409. Tombstones survive deletion/restart; there are no automatic submission retries.
+Optional UUID `Idempotency-Key` binds normalized search, frozen execution, normalized conversion options and original uploaded artifact names/hashes/sizes. An identical accepted retry returns HTTP 200 and the original job even while busy; new work returns 201 with Location. Changed content or a deleted binding returns 409. Tombstones survive deletion/restart; there are no automatic submission retries.
 
-The API exclusively owns its data directory and `data-dir/wordlists`. Manual helper imports require API/workers stopped. Admission durably retains versions before queue commit. Deletion removes the inactive database job while preserving its request tombstone, then cleans references/artifacts. Cleanup failures block new library-dependent work and make readiness fail until restart reconciles storage; existing status/results remain accessible. Startup reconciles API-owned `api-job-UUID` references, preserving operator references, and removes orphan artifacts. Completed jobs retain versions until explicit deletion. Saved uploaded files are rehashed before execution/resume.
+The API exclusively owns its data directory and `data-dir/wordlists`. Manual helper imports require API/workers stopped. Admission durably retains versions before queue commit. Deletion removes the inactive database job while preserving its request tombstone, then cleans references/artifacts. Cleanup failures block new library-dependent work and make readiness fail until restart reconciles storage; existing status/results remain accessible. Startup reconciles API-owned `api-job-UUID` references, preserving operator references, and removes orphan artifacts. Completed jobs retain versions until explicit deletion. Retained HC22000/mask/kernel files are rehashed before execution/resume.
+
+### Capture conversion
+
+The API detects capture magic after bounded streaming receipt; filenames do not
+select the format. Noncapture input uses the existing HC22000 parser, including
+BOM, comments and whitespace. `conversion` is optional, rejects unknown fields
+and normalizes empty options away. BSSID must be a nonzero unicast MAC; an SSID
+override is 1–32 bytes and requires BSSID. Conversion options with HC22000 or
+input-free preview return 400. The fixed pairing window is 5,000 ms.
+
+Previews and jobs add the same optional `conversion` summary:
+
+```json
+{"format":"pcapng","converter_version":"0.4.0","pairing_window_ms":"5000","options":{"bssid":"021122334455"},"exported_records":"1","warnings":{"skipped_packets":"0","skipped_m2":"0","duplicate_exports":"0"}}
+```
+
+Counts describe records/packets, not passwords or networks. Structural eligibility
+is not proof of recovery. The summary contains no raw report, provenance or paths.
+Preview retains the engine `input` inspection and normalized nested `request`.
+Capabilities advertise `input_formats`, conversion version/pairing window and
+`upload_limits.capture_bytes`; readiness also identifies the converter version.
+
+`filename`, `input_sha256`, and `input_bytes` identify the original upload.
+`artifacts.file` identifies retained `input.hc22000`, which differs for captures.
+Raw captures/reports are removed before publication; only generated hashes and
+mask/kernel artifacts persist. Existing v2 jobs without a summary still load.
+Resume verifies saved hashes and never invokes the converter. Different captures
+with equal derived hashes conflict under one request ID. Filename-only changes
+replay the original accepted metadata. Preserve the local capture and request ID.
+
+One converter runs under the existing admission guard while normal recovery may
+continue. Upload/conversion each have a 60-second deadline; output drains are
+bounded, reports are read within 32 MiB, and helpers are reaped before cleanup.
+Insufficient admission disk space returns 507. No eligible handshake or malformed
+capture returns 400; inconsistent/missing helper output returns 500 without raw
+diagnostics. A lost HTTP response may follow durable acceptance: explicitly retry
+with the original ID. Shutdown cannot publish a new job after its admission cutoff.
 
 ## Jobs
 

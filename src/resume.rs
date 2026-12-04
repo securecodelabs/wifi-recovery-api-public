@@ -33,6 +33,7 @@ pub async fn validate(app: &App, job: &Job, options: ResumeOptions) -> Result<At
         prior.execution
     };
     let mut request = Request {
+        conversion: None,
         search: job.search.clone(),
         execution: base.overlay(&options.execution),
     };

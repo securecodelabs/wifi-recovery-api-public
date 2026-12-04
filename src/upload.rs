@@ -28,6 +28,8 @@ struct Upload {
     request: Request,
     filename: String,
     artifacts: BTreeMap<String, Artifact>,
+    original: Option<Artifact>,
+    conversion: Option<crate::capture::Summary>,
     mask_ranges: Vec<crate::model::MaskRange>,
 }
 
@@ -46,29 +48,31 @@ pub async fn submit(
         .get("Idempotency-Key")
         .map(|v| Uuid::parse_str(v.to_str().map_err(ApiError::invalid)?).map_err(ApiError::invalid))
         .transpose()?;
-    let mut upload = timed_receive(&app, body, true).await?;
-    // Accepted retries use their saved defaults, even while a library task is busy.
-    if let Some(saved) = key
-        .map(|k| app.store.requested(k))
-        .transpose()
-        .map_err(ApiError::conflict)?
-        .flatten()
-    {
-        replay_defaults(&mut upload.request, &saved);
-        let job = app
-            .store
-            .replay(key.context("Missing request key")?, &fingerprint(&upload)?)
-            .map_err(ApiError::conflict)?
-            .context("Accepted request disappeared")?;
+    let upload = timed_receive(&app, body, true).await?;
+    // Admission owns staging and permits until helpers are reaped even if HTTP
+    // disconnects. Accepted work remains retrievable with its request ID.
+    tokio::spawn(admit(app.clone(), upload, key))
+        .await
+        .map_err(anyhow::Error::from)?
+}
+
+async fn admit(
+    app: Arc<App>,
+    mut upload: Upload,
+    key: Option<Uuid>,
+) -> ApiResult<(StatusCode, HeaderMap, Json<Job>)> {
+    if let Some(job) = replay(&app, &mut upload, key)? {
         return response(&app, StatusCode::OK, job);
     }
     let _library = library::gate(&app)?;
-    validate(&app, &mut upload)
-        .await
-        .map_err(ApiError::invalid)?;
+    if let Some(job) = replay(&app, &mut upload, key)? {
+        return response(&app, StatusCode::OK, job);
+    }
+    capacity(&app)?;
+    prepare(&app, &mut upload).await?;
+    validate(&app, &mut upload).await?;
     let fingerprint = fingerprint(&upload)?;
     let job = make_job(&upload)?;
-    // References precede durable admission; startup reconciles a crash between these writes.
     library::retain_new(&app, job.id, &job.search.wordlist_ids).await?;
     let result = publish(&app, &upload, &job, key, &fingerprint).await;
     if result.is_err() {
@@ -79,18 +83,66 @@ pub async fn submit(
     response(&app, StatusCode::CREATED, job)
 }
 
+fn replay(app: &App, upload: &mut Upload, key: Option<Uuid>) -> ApiResult<Option<Job>> {
+    // Accepted retries use their saved defaults, even while a library task is busy.
+    if let Some(saved) = key
+        .map(|k| app.store.requested(k))
+        .transpose()
+        .map_err(ApiError::conflict)?
+        .flatten()
+    {
+        replay_defaults(&mut upload.request, &saved);
+        let job = app
+            .store
+            .replay(key.context("Missing request key")?, &fingerprint(upload)?)
+            .map_err(ApiError::conflict)?
+            .context("Accepted request disappeared")?;
+        return Ok(Some(job));
+    }
+    Ok(None)
+}
+
 pub async fn preview(
     HttpState(app): HttpState<Arc<App>>,
     body: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let _slot = app.uploads.try_acquire().map_err(ApiError::conflict)?;
-    let mut upload = timed_receive(&app, body, false).await?;
-    let _library = library::gate(&app)?;
-    let mut value = validate(&app, &mut upload)
+    let upload = timed_receive(&app, body, false).await?;
+    tokio::spawn(preview_owned(app.clone(), upload))
         .await
-        .map_err(ApiError::invalid)?;
+        .map_err(anyhow::Error::from)?
+}
+
+async fn preview_owned(app: Arc<App>, mut upload: Upload) -> ApiResult<Json<serde_json::Value>> {
+    let _library = library::gate(&app)?;
+    prepare(&app, &mut upload).await?;
+    let mut value = validate(&app, &mut upload).await?;
     value["request"] = serde_json::to_value(&upload.request).map_err(anyhow::Error::from)?;
+    if let Some(summary) = &upload.conversion {
+        value["conversion"] = serde_json::to_value(summary).map_err(anyhow::Error::from)?;
+    }
     Ok(Json(value))
+}
+
+async fn prepare(app: &App, upload: &mut Upload) -> ApiResult<()> {
+    if app.shutdown.is_cancelled() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Shutting down".into(),
+        ));
+    }
+    if let Some((artifact, summary)) = crate::capture::prepare(
+        app,
+        upload.staging.path(),
+        upload.original.as_ref(),
+        upload.request.conversion.as_ref(),
+    )
+    .await?
+    {
+        upload.artifacts.insert("file".into(), artifact);
+        upload.conversion = Some(summary);
+    }
+    Ok(())
 }
 
 async fn timed_receive(
@@ -98,6 +150,12 @@ async fn timed_receive(
     body: Result<Multipart, axum::extract::multipart::MultipartRejection>,
     hashes: bool,
 ) -> ApiResult<Upload> {
+    crate::capture::check_space(&app.config).map_err(|_| {
+        ApiError(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Insufficient free space for admission".into(),
+        )
+    })?;
     tokio::time::timeout(
         Duration::from_secs(60),
         receive(app, body.map_err(ApiError::invalid)?, hashes),
@@ -131,22 +189,43 @@ fn normalize(search: &mut crate::model::Search) {
     }
 }
 
-async fn validate(app: &App, upload: &mut Upload) -> Result<serde_json::Value> {
+async fn validate(app: &App, upload: &mut Upload) -> ApiResult<serde_json::Value> {
     normalize(&mut upload.request.search);
-    library::validate(&app.config, &mut upload.request.search).await?;
+    library::validate(&app.config, &mut upload.request.search)
+        .await
+        .map_err(ApiError::invalid)?;
     upload.request.execution = app.config.resolve(&upload.request.execution);
-    let backends: Vec<String> = serde_json::from_value(app.capabilities["backends"].clone())?;
-    upload.request.execution.validate(&backends)?;
-    let value = engine::preview(&app.config, &upload.request, upload.staging.path()).await?;
+    let backends: Vec<String> = serde_json::from_value(app.capabilities["backends"].clone())
+        .map_err(anyhow::Error::from)?;
+    upload
+        .request
+        .execution
+        .validate(&backends)
+        .map_err(ApiError::invalid)?;
+    let value = engine::preview(&app.config, &upload.request, upload.staging.path())
+        .await
+        .map_err(ApiError::invalid)?;
+    if let Some(summary) = &upload.conversion {
+        crate::capture::validate_preview(
+            summary,
+            &value,
+            &upload.staging.path().join("input.hc22000"),
+        )?;
+    }
     upload.request.execution = engine::resolved(&value, &upload.request.execution)?;
-    upload.mask_ranges = serde_json::from_value(value["mask_ranges"].clone())?;
+    upload.mask_ranges =
+        serde_json::from_value(value["mask_ranges"].clone()).map_err(anyhow::Error::from)?;
     Ok(value)
 }
 
 fn fingerprint(upload: &Upload) -> Result<String> {
+    let mut original_artifacts = upload.artifacts.clone();
+    if let Some(original) = &upload.original {
+        original_artifacts.insert("file".into(), original.clone());
+    }
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(
         &upload.request,
-        &upload.artifacts,
+        &original_artifacts,
     ))?)))
 }
 
@@ -158,22 +237,45 @@ async fn publish(
     fingerprint: &str,
 ) -> ApiResult<()> {
     let _mutation = app.mutation.lock().await;
+    if app.shutdown.is_cancelled() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Shutting down".into(),
+        ));
+    }
+    capacity(app)?;
+    let directory = app.directory(job.id);
+    publish_directory(upload.staging.path(), &directory, &app.library_gate, || {
+        sync_directory(directory.parent().context("Missing jobs parent")?)?;
+        app.store
+            .insert(job, key.map(|key| (key, fingerprint)), app.config.max_jobs)
+    })?;
+    Ok(())
+}
+
+fn publish_directory(
+    staging: &Path,
+    directory: &Path,
+    gate: &tokio::sync::Semaphore,
+    commit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    std::fs::rename(staging, directory)?;
+    if let Err(error) = commit() {
+        if std::fs::remove_dir_all(directory).is_err() {
+            gate.close();
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn capacity(app: &App) -> ApiResult<()> {
     let (_, count) = app.store.list(0, 0)?;
     if count >= u64::from(app.config.max_jobs) {
         return Err(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             "Job storage is full".into(),
         ));
-    }
-    let directory = app.directory(job.id);
-    std::fs::rename(upload.staging.path(), &directory).map_err(anyhow::Error::from)?;
-    sync_directory(directory.parent().context("Missing jobs parent")?)?;
-    if let Err(error) =
-        app.store
-            .insert(job, key.map(|key| (key, fingerprint)), app.config.max_jobs)
-    {
-        let _ = std::fs::remove_dir_all(&directory);
-        return Err(error.into());
     }
     Ok(())
 }
@@ -233,7 +335,8 @@ async fn receive(app: &App, mut body: Multipart, hashes: bool) -> Result<Upload>
             artifacts.insert(name, write_file(field, &path, limit).await?);
         }
     }
-    let request = request.context("Missing metadata field")?;
+    let mut request = request.context("Missing metadata field")?;
+    crate::capture::Options::normalize(&mut request.conversion)?;
     request.search.validate()?;
     check_artifacts(&request, &artifacts, hashes)?;
     for child in ["masks", "kernel"] {
@@ -244,14 +347,19 @@ async fn receive(app: &App, mut body: Multipart, hashes: bool) -> Result<Upload>
         staging,
         request,
         filename,
+        original: artifacts.get("file").cloned(),
         artifacts,
+        conversion: None,
         mask_ranges: Vec::new(),
     })
 }
 
 fn artifact_target(app: &App, directory: &Path, name: &str) -> Result<(std::path::PathBuf, u64)> {
     if name == "file" {
-        return Ok((directory.join("input.hc22000"), app.config.max_hash_bytes));
+        return Ok((
+            directory.join("input.hc22000"),
+            app.config.max_hash_bytes.max(app.config.max_capture_bytes),
+        ));
     }
     let (purpose, file) = name.split_once(':').context("Unknown multipart field")?;
     ensure!(crate::search::safe_name(file), "Invalid artifact name");
@@ -319,7 +427,7 @@ async fn write_file(
 }
 
 fn make_job(upload: &Upload) -> Result<Job> {
-    let input = upload.artifacts.get("file").context("Missing hash input")?;
+    let input = upload.original.as_ref().context("Missing input")?;
     let now = now_ms();
     Ok(Job {
         id: Uuid::new_v4(),
@@ -330,6 +438,7 @@ fn make_job(upload: &Upload) -> Result<Job> {
         pending_settings: None,
         artifacts: upload.artifacts.clone(),
         filename: upload.filename.clone(),
+        conversion: upload.conversion.clone(),
         input_sha256: input.sha256.clone(),
         input_bytes: input.bytes,
         created_at_ms: now,
@@ -350,4 +459,33 @@ pub fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publication_failures_clean_renamed_files_and_success_retains_them() {
+        let root = tempfile::tempdir().unwrap();
+        let gate = tokio::sync::Semaphore::new(1);
+        for outcome in ["sync", "database", "success"] {
+            let staging = tempfile::tempdir_in(root.path()).unwrap();
+            std::fs::write(staging.path().join("input.hc22000"), "synthetic").unwrap();
+            let directory = root.path().join(outcome);
+            let result = publish_directory(staging.path(), &directory, &gate, || {
+                assert!(directory.join("input.hc22000").is_file());
+                match outcome {
+                    "sync" => std::fs::File::open(root.path().join("absent"))?
+                        .sync_all()
+                        .map_err(Into::into),
+                    "database" => anyhow::bail!("Injected database commit failure"),
+                    _ => sync_directory(root.path()),
+                }
+            });
+            assert_eq!(result.is_ok(), outcome == "success");
+            assert_eq!(directory.exists(), outcome == "success");
+            assert!(!gate.is_closed());
+        }
+    }
 }

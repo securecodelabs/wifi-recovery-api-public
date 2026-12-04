@@ -82,13 +82,22 @@ pub fn base(config: &Config) -> Vec<OsString> {
 }
 
 pub async fn call(config: &Config, arguments: &[&str]) -> Result<Value> {
+    call_with_cancel(config, arguments, Some(&config.shutdown)).await
+}
+
+async fn call_with_cancel(
+    config: &Config,
+    arguments: &[&str],
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Value> {
     let mut args = base(config);
     args.extend(arguments.iter().map(OsString::from));
-    let text = process::probe(
+    let text = process::probe_cancellable(
         &config.wordlists,
         &args,
         Duration::from_secs(3600),
         &config.data_dir.join("probe.lock"),
+        cancel,
     )
     .await?;
     decode(&text)
@@ -157,7 +166,7 @@ pub async fn retain_new(app: &App, job: Uuid, ids: &[String]) -> Result<()> {
 }
 
 async fn change_reference(config: &Config, id: &str, name: &str, retain: bool) -> Result<()> {
-    call(
+    call_with_cancel(
         config,
         &[
             "library",
@@ -167,6 +176,7 @@ async fn change_reference(config: &Config, id: &str, name: &str, retain: bool) -
             "--reference",
             name,
         ],
+        retain.then_some(&config.shutdown),
     )
     .await?;
     Ok(())

@@ -29,8 +29,51 @@ async fn sustained_api_pattern_throughput() {
         assert!(response.status().is_success());
         let job: Value = response.json().await.unwrap();
         assert_eq!(job["execution"]["batch_size"], 262144);
-        measure(&server, job["id"].as_str().unwrap(), round, mask).await;
+        tokio::join!(
+            measure(&server, job["id"].as_str().unwrap(), round, mask),
+            capture_during_search(&server, job["id"].as_str().unwrap())
+        );
     }
+}
+
+async fn capture_during_search(server: &Server, running: &str) {
+    loop {
+        let job = server.get(&format!("/v2/jobs/{running}")).await;
+        if wifi_recovery_api::wire::count(&job["progress"]["tested_candidates"]).unwrap_or(0)
+            >= 20_000_000
+        {
+            break;
+        }
+        assert!(matches!(job["state"].as_str(), Some("queued" | "running")));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let response = server
+        .submit_bytes(
+            "ABCDEF12",
+            0,
+            0,
+            None,
+            include_bytes!("fixtures/pcapng-full.pcapng").to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), 201);
+    let queued: Value = response.json().await.unwrap();
+    assert_eq!(queued["conversion"]["exported_records"], "1");
+    assert_eq!(queued["state"], "queued");
+    let clock = Instant::now();
+    let job = server.get(&format!("/v2/jobs/{running}")).await;
+    assert_eq!(job["state"], "running");
+    assert!(
+        clock.elapsed() < Duration::from_secs(2),
+        "Status became unresponsive during capture admission"
+    );
+    let stopped: Value = server
+        .action(queued["id"].as_str().unwrap(), "stop")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stopped["state"], "stopped");
 }
 
 async fn measure(server: &Server, id: &str, round: u32, mask: &str) {

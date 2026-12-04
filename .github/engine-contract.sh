@@ -27,6 +27,12 @@ if [[ -z "${WIFI_TEST_WORDLISTS:-}" ]]; then
   export WIFI_TEST_WORDLISTS="$PWD/.tools/wordlists/bin/wifi-wordlists"
   export WIFI_TEST_CATALOG="$PWD/.tools/wordlists/share/wifi-wordlists/catalog.toml"
 fi
+if [[ -z "${WIFI_TEST_CONVERTER:-}" ]]; then
+  fetch converter "${WIFI_CONVERTER_ARCHIVE_URL:-}" "${WIFI_CONVERTER_ARCHIVE_SHA256:-}"
+  export WIFI_TEST_CONVERTER="$PWD/.tools/converter/bin/wifi-cap2hashcat"
+fi
 : "${WIFI_TEST_CATALOG:?Set WIFI_TEST_CATALOG for the local helper}"
 env -u WIFI_TEST_HIP WIFI_TEST_API="$api" \
-  cargo +1.93.0 test --locked --test engine_integration --test increment --test library_integration -- --ignored --test-threads=1
+  cargo +1.93.0 test --locked --test engine_integration --test increment --test library_integration --test capture_integration -- --ignored --test-threads=1
+python3 tests/capture_faults.py --api "$api" --engine "$WIFI_TEST_ENGINE" \
+  --wordlists "$WIFI_TEST_WORDLISTS" --converter "$WIFI_TEST_CONVERTER" --catalog "$WIFI_TEST_CATALOG"

@@ -6,12 +6,17 @@ use std::{net::SocketAddr, path::PathBuf};
 #[derive(Clone, Debug, Parser)]
 #[command(version, about)]
 pub struct Config {
+    #[arg(skip)]
+    pub shutdown: tokio_util::sync::CancellationToken,
     #[arg(long, default_value = "127.0.0.1:8080")]
     pub listen: SocketAddr,
     #[arg(long)]
     pub data_dir: PathBuf,
     #[arg(long)]
     pub engine: PathBuf,
+    /// Operator-owned capture converter executable.
+    #[arg(long)]
+    pub converter: PathBuf,
     #[arg(long)]
     pub wordlists: PathBuf,
     /// Operator-owned catalog configuration, never supplied by an HTTP caller.
@@ -39,6 +44,8 @@ pub struct Config {
     pub max_jobs: u32,
     #[arg(long, default_value_t = 8 * 1024 * 1024)]
     pub max_hash_bytes: u64,
+    #[arg(long, default_value_t = 64 * 1024 * 1024)]
+    pub max_capture_bytes: u64,
     #[arg(long, default_value_t = 1024 * 1024)]
     pub max_mask_bytes: u64,
     #[arg(long, default_value_t = 1024 * 1024)]
@@ -52,6 +59,7 @@ pub struct Config {
 impl Config {
     pub fn normalize(mut self) -> Result<Self> {
         self.engine = self.engine.canonicalize()?;
+        self.converter = self.converter.canonicalize()?;
         self.wordlists = self.wordlists.canonicalize()?;
         self.wordlists_config = self
             .wordlists_config
@@ -67,6 +75,10 @@ impl Config {
         ensure!(
             self.max_hash_bytes > 0 && self.max_hash_bytes <= 8 * 1024 * 1024,
             "Hash size limit must be 1..8 MiB in bytes"
+        );
+        ensure!(
+            self.max_capture_bytes > 0 && self.max_capture_bytes <= 256 * 1024 * 1024,
+            "Capture size limit must be 1..256 MiB in bytes"
         );
         ensure!(
             self.max_mask_bytes > 0 && self.max_mask_bytes <= 1024 * 1024,
