@@ -1,6 +1,6 @@
 # HTTP contract v2
 
-V2 requires matched engine/client protocols and fresh storage. There are no v1 routes, aliases, readers or migrations. Preserve old data separately. `/healthz` and `/readyz` remain operational probes.
+V2 requires matched engine/client protocols. A first upgrade from v1 requires fresh storage; existing v2 data remains usable. There are no v1 routes, aliases, readers or migrations. Preserve old data separately. `/healthz` and `/readyz` remain operational probes.
 
 ## Recovery request
 
@@ -75,7 +75,7 @@ The API detects capture magic after bounded streaming receipt; filenames do not
 select the format. Noncapture input uses the existing HC22000 parser, including
 BOM, comments and whitespace. `conversion` is optional, rejects unknown fields
 and normalizes empty options away. BSSID must be a nonzero unicast MAC; an SSID
-override is 1–32 bytes and requires BSSID. Conversion options with HC22000 or
+override is 1â€“32 bytes and requires BSSID. Conversion options with HC22000 or
 input-free preview return 400. The fixed pairing window is 5,000 ms.
 
 Previews and jobs add the same optional `conversion` summary:

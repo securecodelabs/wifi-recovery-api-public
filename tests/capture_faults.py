@@ -47,7 +47,8 @@ report.write_text(json.dumps(data))
 if mode == "report-overflow":
     with report.open("ab") as stream: stream.write(b" " * (32 * 1024 * 1024))
 if mode == "malformed-report": report.write_text("{")
-if mode == "hash-overflow": sys.stdout.buffer.write(b"X" * (8 * 1024 * 1024 + 1))
+if mode == "malformed-hashes": sys.stdout.buffer.write(b"not-hashes\n")
+elif mode == "hash-overflow": sys.stdout.buffer.write(b"X" * (8 * 1024 * 1024 + 1))
 elif mode != "empty": sys.stdout.buffer.write((root / "hashes").read_bytes())
 if mode in ("stderr-overflow", "both-overflow"):
     for _ in range(129):
@@ -220,11 +221,12 @@ def main():
         (root / "mode").write_text("normal")
         process, url = spawn(args, root)
         try:
-            for mode in ("no-report", "malformed-report", "bad-identity", "bad-version", "bad-options", "bad-count", "argument-error", "io-error", "report-overflow", "hash-overflow", "stderr-overflow", "both-overflow", "empty", "timeout"):
+            for mode in ("no-report", "malformed-report", "malformed-hashes", "bad-identity", "bad-version", "bad-options", "bad-count", "argument-error", "io-error", "report-overflow", "hash-overflow", "stderr-overflow", "both-overflow", "empty", "timeout"):
                 (root / "mode").write_text(mode)
                 body, headers = multipart(data)
                 value = request(url, "/v2/jobs", body, headers, 400 if mode == "empty" else 500)
                 assert "/private" not in str(value) and "source.capture" not in str(value)
+                assert str(root) not in str(value)
                 assert_clean(root, url)
                 print("passed:", mode, flush=True)
         finally:

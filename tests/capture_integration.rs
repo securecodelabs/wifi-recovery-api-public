@@ -239,6 +239,29 @@ async fn conversion_validation_rejects_bad_inputs_without_admission() {
         );
     }
     assert_eq!(server.get("/v2/jobs").await["total"], "0");
+    // Invalid search syntax is still a caller error, even with valid conversion.
+    let invalid_mask = server
+        .submit_bytes("?unknown", 0, 0, None, PCAPNG.to_vec())
+        .await;
+    assert_eq!(invalid_mask.status(), 400);
+    assert!(
+        !invalid_mask
+            .text()
+            .await
+            .unwrap()
+            .contains(&server.data.path().display().to_string())
+    );
+    let invalid_hash = server
+        .submit_bytes("ABCDEF12", 0, 0, None, b"not-hashes\n".to_vec())
+        .await;
+    assert_eq!(invalid_hash.status(), 400);
+    assert!(
+        !invalid_hash
+            .text()
+            .await
+            .unwrap()
+            .contains(&server.data.path().display().to_string())
+    );
     let direct = server
         .submit("synthetic-test-password", 1, 0, None)
         .await

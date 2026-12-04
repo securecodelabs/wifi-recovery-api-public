@@ -204,7 +204,7 @@ async fn validate(app: &App, upload: &mut Upload) -> ApiResult<serde_json::Value
         .map_err(ApiError::invalid)?;
     let value = engine::preview(&app.config, &upload.request, upload.staging.path())
         .await
-        .map_err(ApiError::invalid)?;
+        .map_err(|error| preview_error(upload, error))?;
     if let Some(summary) = &upload.conversion {
         crate::capture::validate_preview(
             summary,
@@ -216,6 +216,28 @@ async fn validate(app: &App, upload: &mut Upload) -> ApiResult<serde_json::Value
     upload.mask_ranges =
         serde_json::from_value(value["mask_ranges"].clone()).map_err(anyhow::Error::from)?;
     Ok(value)
+}
+
+fn preview_error(upload: &Upload, error: anyhow::Error) -> ApiError {
+    let message = error.to_string();
+    let source = upload.staging.path().join("input.hc22000");
+    // The pinned engine prefixes record errors with the input path; file-wide
+    // input-limit errors identify HC22000 directly. Generated input is our
+    // responsibility, while mask/search errors remain request validation errors.
+    if upload.conversion.is_some()
+        && (message
+            .replace('\\', "/")
+            .contains(&source.to_string_lossy().replace('\\', "/"))
+            || message.contains("HC22000"))
+    {
+        return error.into();
+    }
+    let directory = upload.staging.path().to_string_lossy();
+    ApiError::invalid(
+        message
+            .replace(directory.as_ref(), "<input>")
+            .replace(&directory.replace('\\', "/"), "<input>"),
+    )
 }
 
 fn fingerprint(upload: &Upload) -> Result<String> {
