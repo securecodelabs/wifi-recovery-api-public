@@ -174,3 +174,37 @@ fn update_progress(task: &mut Task, line: &str) {
     }
     task.error = Some(line.chars().take(8192).collect());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn entry_progress_survives_parsing_and_storage_without_changing_number_types() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tasks.sqlite3");
+        let mut task: Task = serde_json::from_value(json!({
+            "id":Uuid::new_v4(), "operation":{"action":"prepare","catalog_id":"lt",
+            "case":["original"],"transliteration":"ascii"}, "state":"running",
+            "created_at_ms":"1", "updated_at_ms":"1", "progress":null,"result":null,"error":null
+        }))
+        .unwrap();
+        let progress = json!({"schema_version":2,"type":"progress","phase":"Prepare dictionary forms",
+            "done":9007199254740993_u64,"total":null,"unit":"forms","entries":{"done":3,"total":10}});
+        update_progress(&mut task, &progress.to_string());
+        let store = crate::store::Store::open(&path).unwrap();
+        store.save_task(&task).unwrap();
+        drop(store);
+        let saved = crate::store::Store::open(&path)
+            .unwrap()
+            .task()
+            .unwrap()
+            .unwrap();
+        let value = serde_json::to_value(saved).unwrap();
+        assert_eq!(value["progress"], progress);
+        assert!(value["updated_at_ms"].is_string());
+        update_progress(&mut task, &json!({"schema_version":2,"type":"progress","phase":"Finalize preparation","done":0,"total":null,"unit":"bytes"}).to_string());
+        assert!(task.progress.unwrap().get("entries").is_none());
+    }
+}

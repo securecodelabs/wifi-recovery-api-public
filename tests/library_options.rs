@@ -102,3 +102,29 @@ fn saved_v2_prepare_tasks_without_new_fields_still_load() {
     assert_eq!(saved["operation"]["leet"], false);
     assert_eq!(saved["operation"]["substitutions"], json!([]));
 }
+
+#[tokio::test]
+async fn preparation_requires_unique_cases_and_a_positive_optional_cap() {
+    for fields in [
+        json!({"case":["original","original"]}),
+        json!({"max_word_bytes":0}),
+    ] {
+        let mut value = request();
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let operation: Operation = serde_json::from_value(value).unwrap();
+        assert!(operation.arguments(&config()).await.is_err());
+    }
+    for cap in [None, Some(1_u32), Some(u32::MAX)] {
+        let mut value = request();
+        value["case"] = json!(["upper", "original"]);
+        value["max_word_bytes"] = json!(cap);
+        let operation: Operation = serde_json::from_value(value).unwrap();
+        let args = operation.arguments(&config()).await.unwrap();
+        let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap()).collect();
+        assert!(args.windows(2).any(|a| a == ["--case", "upper,original"]));
+        assert_eq!(args.contains(&"--max-word-bytes"), cap.is_some());
+    }
+}
