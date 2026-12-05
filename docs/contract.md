@@ -143,6 +143,21 @@ queued; the engine independently verifies saved password matches.
 
 Operations are tagged by `action`: download/unpack with `catalog_id`; register with `catalog_id`, relative listed `file`, `format`; prepare with `catalog_id`, explicit `case` array, `transliteration` (original/ascii/both), optional `max_word_bytes`; delete with `wordlist_id`. Preparation returns an already registered version. Catalog URLs, archive limits, checksums and licenses are controlled on the server. `--max-wordlist-bytes` bounds each registered/prepared version. Catalog download/extraction limits and a free-disk reserve also apply.
 
+Preparation case choices must be unique and retain their supplied order.
+`max_word_bytes`, when present, must be positive and caps transformed UTF-8 word
+bytes; omission adds no preparation length cap. Duplicate cases and zero maximum
+receive HTTP 400 before creating a task, preserving the previous library task.
+
+The latest task's `progress` retains helper schema-2 JSON unchanged, including
+optional `entries: {done,total}` during dictionary preparation. These are numeric
+completed/declared source-entry counts; the existing `done` counts expanded forms.
+Entries include casing, transliteration and substitutions and vary in processing
+cost. Registration has its own byte counters. Totals can be absent, brief phases
+can be missed, and finalization can continue after a counter reaches its total.
+Only task `state` establishes completion; final unique counts come from the
+prepared manifest. Task timestamps remain decimal strings; nested helper counters
+remain numbers. No progress history or storage migration is introduced.
+
 preparation options: `leet` is a boolean (default false) and
 `substitutions` is an array of strings (default empty). `leet: true` cannot be
 combined with a nonempty array. Null/wrong types and unknown fields are rejected.

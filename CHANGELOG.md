@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 — 2026-12-05
+
+- Reject duplicate case choices and a zero maximum word size before creating a preparation task, preserving the previous task.
+- Verify entry-progress forwarding and persistence without a protocol or storage change.
+
 ## 0.4.0 — 2026-12-04
 
 - Prepare dictionaries with an explicit `leet` preset or custom `substitutions`, retaining originals and one combined variant through the matched helper.

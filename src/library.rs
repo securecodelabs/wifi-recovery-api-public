@@ -385,6 +385,16 @@ fn prepare_arguments(
         "Select explicit case variants"
     );
     ensure!(
+        case.iter()
+            .enumerate()
+            .all(|(i, value)| !case[..i].contains(value)),
+        "Case variants must not contain duplicates"
+    );
+    ensure!(
+        max_word_bytes != Some(0),
+        "Maximum word bytes must be positive"
+    );
+    ensure!(
         matches!(transliteration, "original" | "ascii" | "both"),
         "Invalid transliteration"
     );

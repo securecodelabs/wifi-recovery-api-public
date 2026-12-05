@@ -82,6 +82,8 @@ async fn prepared_substitutions_survive_restart_and_invalid_options_start_no_tas
         json!({"leet":true,"substitutions":["o=0"]}),
         json!({"substitutions":["o=0","o=9"]}),
         json!({"substitutions":["ą=a"]}),
+        json!({"case":["original","original"]}),
+        json!({"max_word_bytes":0}),
     ] {
         let mut bad = base.clone();
         bad.as_object_mut()
