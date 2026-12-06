@@ -148,11 +148,14 @@ Preparation case choices must be unique and retain their supplied order.
 bytes; omission adds no preparation length cap. Duplicate cases and zero maximum
 receive HTTP 400 before creating a task, preserving the previous library task.
 
-The latest task's `progress` retains helper schema-2 JSON unchanged, including
+The latest task's `progress` retains helper schema-2 JSON unchanged. All phases
+use `phase`, numeric `done`, nullable numeric `total`, and `unit` (`bytes` or
+`forms`). Download/extraction events also retain rate, timing, file and resume
+metadata; `total_estimated` marks an estimated extraction total. Events include
 optional `entries: {done,total}` during dictionary preparation. These are numeric
 completed/declared source-entry counts; the existing `done` counts expanded forms.
 Entries include casing, transliteration and substitutions and vary in processing
-cost. Registration has its own byte counters. Totals can be absent, brief phases
+cost. Registration uses `unit: "bytes"`. Totals can be unknown, brief phases
 can be missed, and finalization can continue after a counter reaches its total.
 Only task `state` establishes completion; final unique counts come from the
 prepared manifest. Task timestamps remain decimal strings; nested helper counters
