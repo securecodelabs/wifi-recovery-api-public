@@ -15,7 +15,7 @@ fs2 = "0.4"
 hex = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
