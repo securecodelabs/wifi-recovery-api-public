@@ -4027,7 +4027,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## clap 4.6.9
+## clap 4.6.10
 
 License: MIT OR Apache-2.0
 Source: https://github.com/clap-rs/clap
@@ -4262,7 +4262,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## clap_builder 4.6.7
+## clap_builder 4.6.10
 
 License: MIT OR Apache-2.0
 Source: https://github.com/clap-rs/clap
@@ -26772,7 +26772,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## serde_json 1.0.154
+## serde_json 1.0.157
 
 License: MIT OR Apache-2.0
 Source: https://github.com/serde-rs/json
@@ -27416,7 +27416,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## sha2 0.11.1
+## sha2 0.11.3
 
 License: MIT OR Apache-2.0
 Source: https://github.com/RustCrypto/hashes
