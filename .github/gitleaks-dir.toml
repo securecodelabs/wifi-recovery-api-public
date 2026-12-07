@@ -1,0 +1,5 @@
+[extend]
+useDefault = true
+[[allowlists]]
+description = "Ignore generated directories in the working-tree scan only"
+paths = ['''(^|/)(target|dist|\.tools|ci-reports)/''']
