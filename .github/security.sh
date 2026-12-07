@@ -20,8 +20,9 @@ python3 -m venv .tools/security/venv
 .tools/security/venv/bin/zizmor --offline --min-severity low .github/workflows
 .tools/security/cargo-audit audit --deny warnings --json > ci-reports/audit.json
 .tools/security/cargo-deny --locked check licenses sources
-.tools/security/gitleaks dir --redact --no-banner --report-format json --report-path ci-reports/secrets-files.json .
+.tools/security/gitleaks dir --config .github/gitleaks-dir.toml --redact --no-banner --report-format json --report-path ci-reports/secrets-files.json .
 if git rev-parse --verify HEAD >/dev/null 2>&1; then
   .tools/security/gitleaks git --redact --no-banner --log-opts=--all --report-format json --report-path ci-reports/secrets-history.json .
 fi
+python3 tools/test_secret_scan.py
 pwsh -NoProfile -File tools/licenses.ps1 -Check

@@ -16,6 +16,8 @@ env:
   WIFI_GPU_ARCHIVE_SHA256: ${{ vars.WIFI_GPU_ARCHIVE_SHA256 }}
   WIFI_WORDLISTS_ARCHIVE_URL: ${{ vars.WIFI_WORDLISTS_ARCHIVE_URL }}
   WIFI_WORDLISTS_ARCHIVE_SHA256: ${{ vars.WIFI_WORDLISTS_ARCHIVE_SHA256 }}
+  WIFI_CLIENT_URL: ${{ vars.WIFI_CLIENT_URL }}
+  WIFI_CLIENT_SHA256: ${{ vars.WIFI_CLIENT_SHA256 }}
 concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
